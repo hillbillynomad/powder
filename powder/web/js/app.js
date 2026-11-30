@@ -1,8 +1,12 @@
 // Powder Web UI - Interactive Snowfall Map
 
-const BUBBLE_COLOR = '#3b82f6';
-const BUBBLE_FILL_OPACITY = 0.75;
-const MIN_RADIUS = 5;
+// Resort markers: ice-blue snowflakes (the header logo's palette) with a navy outline
+const FLAKE_COLOR = '#cfe9ff';
+const FLAKE_OUTLINE = '#0b1f3a';
+const NAME_COLOR = '#eaf6ff';
+const INCHES_COLOR = '#7cc4ff';
+const FLAKE_IMAGE_PX = 64; // logical size of the marker images
+const DOT_RADIUS = 7; // half the dot image's box; the visible dot is half that, the rest is tap area
 const NO_SNOW_THRESHOLD = 1; // inches; below this a resort is drawn as a hollow ring
 const MIN_ZOOM = 1; // MapLibre zoom (512px tiles); bubbles are base-sized here
 const MAX_ZOOM = 18;
@@ -40,8 +44,9 @@ const MAP_SOURCES = {
     glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
 };
 const DEM_MAX_ZOOM = 13;
-// Resort names show once zoomed in on a region, then fade out as you zoom in on the resort
-const RESORT_NAME_MIN_ZOOM = 7;
+// Resort names show from the globe down (snowiest first where they would collide), then fade
+// out as you zoom in on the resort. Resorts without snow are only named once zoomed in a bit.
+const DRY_NAME_MIN_ZOOM = 4;
 const RESORT_NAME_FADE_ZOOM = [11, 12];
 // Contour spacing in feet by source zoom: [minor, major]
 const CONTOUR_THRESHOLDS_FT = {
@@ -55,7 +60,7 @@ const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 let map;
 let mapReady = false;
 let demSource = null; // maplibre-contour DemSource shared by hillshade, 3D relief and contours
-let markers = []; // [{ resort, baseRadius, isRing }] for the currently displayed resorts
+let markers = []; // [{ resort, baseRadius, isRing, inches }] for the currently displayed resorts
 let weather = null; // weather.js overlay controller, once the map is up
 let flyby = null; // flyby.js resort flyover controller, once the map is up
 let tourPrefsBackup = null; // the user's layer settings while a flyover forces its own
@@ -470,12 +475,64 @@ function buildRadiusExpression(extra = 0) {
     return expr;
 }
 
-function resortToFeature(resort, index, baseRadius, isRing) {
+// icon-size for the marker images: the same zoom scaling as the highlight ring
+function buildIconSizeExpression() {
+    const expr = ['interpolate', ['linear'], ['zoom']];
+    for (let z = 0; z <= MAX_ZOOM; z++) {
+        expr.push(z, ['*', ['get', 'r'], (2 * zoomScaleAt(z)) / FLAKE_IMAGE_PX]);
+    }
+    return expr;
+}
+
+function resortToFeature(resort, index, baseRadius, isRing, inches) {
     return {
         type: 'Feature',
         geometry: { type: 'Point', coordinates: [resort.longitude, resort.latitude] },
-        properties: { idx: index, r: baseRadius, ring: isRing, name: resort.name },
+        properties: {
+            idx: index, r: baseRadius, ring: isRing, name: resort.name, inches,
+            amount: inches === undefined || isRing ? undefined : ` ${Math.round(inches)}"`,
+        },
     };
+}
+
+// Marker images are drawn here rather than shipped as files
+function drawMarkerImage(draw) {
+    const px = FLAKE_IMAGE_PX * 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = px;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(px / 2, px / 2);
+    ctx.scale(px / 106, px / 106); // the logo's -50..50 viewBox plus room for the outline
+    draw(ctx);
+    return ctx.getImageData(0, 0, px, px);
+}
+
+// Same geometry as #flake-arm in index.html: the outline pass first, then the ice
+function drawFlake(ctx) {
+    const arm = new Path2D('M0 -10 V -44 M0 -19 L -11 -30 M0 -19 L 11 -30');
+    const hub = new Path2D('M0 -12 L10.4 -6 L10.4 6 L0 12 L-10.4 6 L-10.4 -6 Z');
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [color, width] of [[FLAKE_OUTLINE, 17], [FLAKE_COLOR, 8.5]]) {
+        ctx.strokeStyle = ctx.fillStyle = color;
+        ctx.lineWidth = width;
+        for (let i = 0; i < 6; i++) {
+            ctx.stroke(arm);
+            ctx.rotate(Math.PI / 3);
+        }
+        ctx.stroke(hub);
+        ctx.fill(hub);
+    }
+}
+
+function drawDot(ctx) {
+    ctx.beginPath();
+    ctx.arc(0, 0, 24, 0, 2 * Math.PI);
+    ctx.fillStyle = FLAKE_COLOR;
+    ctx.fill();
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = FLAKE_OUTLINE;
+    ctx.stroke();
 }
 
 async function initMap(shared) {
@@ -693,18 +750,28 @@ function toggleMenu() {
 
 function addResortLayer() {
     map.addSource('resorts', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addImage('resort-flake', drawMarkerImage(drawFlake), { pixelRatio: 2 });
+    map.addImage('resort-dot', drawMarkerImage(drawDot), { pixelRatio: 2 });
     map.addLayer({
         id: 'resorts',
+        type: 'symbol',
+        source: 'resorts',
+        layout: {
+            'icon-image': ['case', ['get', 'ring'], 'resort-dot', 'resort-flake'],
+            'icon-size': buildIconSizeExpression(),
+            'icon-allow-overlap': true,
+            'icon-padding': 0,
+            'symbol-sort-key': ['get', 'inches'], // snowier flakes draw on top
+        },
+        paint: { 'icon-opacity': ['get', 'a'] },
+    });
+    // Invisible circles take the pointer. Symbols are hit-tested where they were last placed,
+    // which trails the camera: right after a jump, old flakes still answer under the cursor.
+    map.addLayer({
+        id: 'resorts-hit',
         type: 'circle',
         source: 'resorts',
-        paint: {
-            'circle-radius': buildRadiusExpression(),
-            'circle-color': BUBBLE_COLOR,
-            'circle-opacity': ['case', ['get', 'ring'], 0, BUBBLE_FILL_OPACITY],
-            'circle-stroke-color': BUBBLE_COLOR,
-            'circle-stroke-width': 2,
-            'circle-pitch-alignment': 'map',
-        },
+        paint: { 'circle-radius': buildRadiusExpression(), 'circle-opacity': 0 },
     });
     // White ring around the selected / list-hovered resort
     map.addLayer({
@@ -717,7 +784,6 @@ function addResortLayer() {
             'circle-color': 'rgba(0, 0, 0, 0)',
             'circle-stroke-color': '#ffffff',
             'circle-stroke-width': 2.5,
-            'circle-pitch-alignment': 'map',
         },
     });
     map.addLayer(buildResortNameLayer());
@@ -729,27 +795,31 @@ function setMapHighlight(name) {
     map.setFilter('resorts-highlight', ['==', ['get', 'name'], name || '']);
 }
 
-// Blue resort names under the bubbles, shown with the lifts & names toggle
+// Resort names and snowfall beside the flakes, shown with the lifts & names toggle
 function buildResortNameLayer() {
     const [fadeStart, fadeEnd] = RESORT_NAME_FADE_ZOOM;
     return {
         id: 'trails-resort-names',
         type: 'symbol',
         source: 'resorts',
-        minzoom: RESORT_NAME_MIN_ZOOM,
         maxzoom: fadeEnd,
+        filter: ['any', ['!', ['get', 'ring']], ['>=', ['zoom'], DRY_NAME_MIN_ZOOM]],
         layout: {
-            'text-field': ['get', 'name'],
+            'text-field': ['format',
+                ['get', 'name'], {},
+                ['coalesce', ['get', 'amount'], ''], { 'text-color': INCHES_COLOR }],
             'text-font': ['Noto Sans Regular'],
-            'text-size': 13,
-            'text-anchor': 'top',
-            'text-offset': [0, 1.4],
-            'text-max-width': 9,
+            'text-size': ['interpolate', ['linear'], ['zoom'], 2, 11.5, 8, 13],
+            'text-variable-anchor': ['left', 'right', 'top', 'bottom'],
+            'text-radial-offset': ['+', ['/', ['get', 'r'], 11], 0.2],
+            'text-justify': 'auto',
+            'text-max-width': 11,
+            'symbol-sort-key': ['-', 0, ['get', 'inches']], // the snowiest resort wins the space
             visibility: isLayerVisible('trails-resort-names', layerPrefs) ? 'visible' : 'none',
         },
         paint: {
-            'text-color': '#1d4ed8',
-            'text-halo-color': 'rgba(255, 255, 255, 0.9)',
+            'text-color': NAME_COLOR,
+            'text-halo-color': FLAKE_OUTLINE,
             'text-halo-width': 1.6,
             'text-opacity': ['interpolate', ['linear'], ['zoom'], fadeStart, 1, fadeEnd, 0],
         },
@@ -760,18 +830,22 @@ function refreshResortSource() {
     if (!map || !mapReady) return;
     const source = map.getSource('resorts');
     if (!source) return;
-    const features = markers.map((m, i) => resortToFeature(m.resort, i, m.baseRadius, m.isRing));
+    const features = markers.map((m, i) => {
+        const feature = resortToFeature(m.resort, i, m.baseRadius, m.isRing, m.inches);
+        feature.properties.a = m.isRing ? 0.75 : Snow.flakeOpacity(m.inches);
+        return feature;
+    });
     source.setData({ type: 'FeatureCollection', features });
 }
 
 function installMapInteractions() {
-    map.on('mouseenter', 'resorts', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'resorts', () => {
+    map.on('mouseenter', 'resorts-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'resorts-hit', () => {
         map.getCanvas().style.cursor = '';
         if (!isTouchDevice) scheduleHideHoverPopup();
     });
     if (!isTouchDevice) {
-        map.on('mousemove', 'resorts', (e) => {
+        map.on('mousemove', 'resorts-hit', (e) => {
             const feature = e.features && e.features[0];
             const entry = feature && markers[feature.properties.idx];
             if (entry) showHoverPopup(entry.resort);
@@ -779,7 +853,7 @@ function installMapInteractions() {
     }
     map.on('click', (e) => {
         setMenuOpen(false);
-        const hits = map.queryRenderedFeatures(e.point, { layers: ['resorts'] });
+        const hits = map.queryRenderedFeatures(e.point, { layers: ['resorts-hit'] });
         const entry = hits.length ? markers[hits[0].properties.idx] : null;
         if (entry) {
             if (isTouchDevice) hideHoverPopup();
@@ -797,19 +871,30 @@ function installMapInteractions() {
     map.on('movestart', hideHoverPopup);
 }
 
-// Base bubble radius (at min zoom) based on total snowfall
-function getRadius(totalInches) {
-    return MIN_RADIUS + (totalInches / 2);
+// The forecast days from the resort's today on, and the first 7 of them
+function upcomingForecast(resort) {
+    const days = resort.daily_forecasts || [];
+    return Snow ? Snow.upcomingDays(days, Snow.todayIsoIn(resort.timezone)) : days;
+}
+
+function nearForecast(resort) {
+    return upcomingForecast(resort).slice(0, Snow ? Snow.NEAR_DAYS : 7);
+}
+
+// Forecast snow that counts toward ranking and marker size: the next 7 days
+function getForecastInches(resort) {
+    const days = resort.daily_forecasts || [];
+    return Snow && days.length ? Snow.totalInches(nearForecast(resort)) : resort.total_snowfall_inches || 0;
 }
 
 // Get snowfall value based on current filter selection
 function getSnowfallForFilter(resort) {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
-        case 'forecast': return resort.total_snowfall_inches || 0;
+        case 'forecast': return getForecastInches(resort);
         case 'historical': return resort.total_historical_inches || 0;
-        case 'total': return (resort.total_snowfall_inches || 0) + (resort.total_historical_inches || 0);
-        default: return resort.total_snowfall_inches || 0;
+        case 'total': return getForecastInches(resort) + (resort.total_historical_inches || 0);
+        default: return getForecastInches(resort);
     }
 }
 
@@ -817,10 +902,10 @@ function getSnowfallForFilter(resort) {
 function getFilterLabel() {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
-        case 'forecast': return 'Forecasted';
+        case 'forecast': return '7-day';
         case 'historical': return 'Recent (14 days)';
         case 'total': return 'Total';
-        default: return 'Forecasted';
+        default: return '7-day';
     }
 }
 
@@ -1215,14 +1300,14 @@ function shortDay(iso) {
 function detailInsightsHtml(resort) {
     if (!Snow) return '';
     const lines = [];
-    const sum = Snow.agreementSummary(resort.daily_forecasts || [], 7);
+    const sum = Snow.agreementSummary(nearForecast(resort), 7);
     if (sum.totalLo !== null) {
         const range = `${sum.totalLo.toFixed(0)}–${sum.totalHi.toFixed(0)}"`;
         lines.push(`<span class="insight agree-${sum.level}" title="Range of each model's 7-day total">` +
             `<span class="agree-chip agree-${sum.level}"></span>Next 7 days: models say ${range}` +
             ` · agree on ${sum.agreeDays} of ${sum.totalDays} days</span>`);
     }
-    const best = Snow.bestDay(resort.daily_forecasts || []);
+    const best = Snow.bestDay(nearForecast(resort));
     if (best && best.avg_inches >= 1) {
         const q = Snow.qualityLabel(best.conditions.quality);
         lines.push(`<span class="insight" title="${escapeHtml(q.hint)}">Best day: ${shortDay(best.date)} · ` +
@@ -1234,9 +1319,9 @@ function detailInsightsHtml(resort) {
 function hoverInsightsHtml(resort) {
     if (!Snow) return '';
     const parts = [];
-    const sum = Snow.agreementSummary(resort.daily_forecasts || [], 7);
+    const sum = Snow.agreementSummary(nearForecast(resort), 7);
     if (sum.level) parts.push(`<span class="agree-chip agree-${sum.level}"></span>${Snow.AGREEMENT_TEXT[sum.level]}`);
-    const best = Snow.bestDay(resort.daily_forecasts || []);
+    const best = Snow.bestDay(nearForecast(resort));
     if (best && best.avg_inches >= 1) {
         parts.push(`${shortDay(best.date)}: ${Snow.qualityLabel(best.conditions.quality).label.toLowerCase()}`);
     }
@@ -1285,12 +1370,24 @@ function buildDetailContent(resort) {
             forecastRows = `<tr class="section-header"><td colspan="${3 + numSourceCols}">Upcoming Forecast</td></tr>`;
         }
         const sortedForecasts = [...(resort.daily_forecasts || [])].sort((a, b) => b.date.localeCompare(a.date));
+        // Newest first, so the days past the counted window come first, set apart and dimmed
+        const near = nearForecast(resort);
+        const first = near.length ? near[0].date : '';
+        const last = near.length ? near[near.length - 1].date : '';
+        const header = (text) => `<tr class="section-header"><td colspan="${3 + numSourceCols}">${text}</td></tr>`;
+        let section = null;
         for (const day of sortedForecasts) {
+            const outlook = day.date > last;
+            const name = outlook ? 'Longer outlook (low confidence)' : day.date < first ? 'Earlier' : 'Next 7 days';
+            if (sortedForecasts.length > near.length && section !== name) {
+                forecastRows += header(name);
+                section = name;
+            }
             const sourceCells = sources.map(s => {
                 const val = day.sources && day.sources[s] !== undefined ? day.sources[s] : '-';
                 return `<td class="source">${val !== '-' ? val + '"' : val}</td>`;
             }).join('');
-            forecastRows += `<tr><td class="date">${formatDate(day.date)}</td><td class="avg">${day.avg_inches}"${agreementChipHtml(day.sources)}</td>${qualityCellHtml(day)}${sourceCells}</tr>`;
+            forecastRows += `<tr${outlook ? ' class="outlook"' : ''}><td class="date">${formatDate(day.date)}</td><td class="avg">${day.avg_inches}"${agreementChipHtml(day.sources)}</td>${qualityCellHtml(day)}${sourceCells}</tr>`;
         }
     }
 
@@ -1307,6 +1404,12 @@ function buildDetailContent(resort) {
 
     const elevationText = getElevationText(resort);
 
+    // The full-length total stays visible, apart from the number that ranks the resort
+    const upcoming = upcomingForecast(resort);
+    const outlookNote = filter !== 'historical' && Snow && upcoming.length > Snow.NEAR_DAYS
+        ? `<div class="outlook-note">${upcoming.length}-day outlook: ${Snow.totalInches(upcoming).toFixed(1)}" · low confidence past day ${Snow.NEAR_DAYS}</div>`
+        : '';
+
     return `
         <div class="detail-header">
             <h2>${resort.name}</h2>
@@ -1320,6 +1423,7 @@ function buildDetailContent(resort) {
         <div class="detail-total">
             <div class="value">${displaySnowfall.toFixed(1)}"</div>
             <div class="label">${displayLabel}</div>
+            ${outlookNote}
             ${detailInsightsHtml(resort)}
         </div>
         <div id="detail-chart-container"></div>
@@ -1583,7 +1687,7 @@ function settleThenRestoreLayers() {
 // ---- Flyover tours (flyby.js) --------------------------------------------------------
 
 const FLYOVER_LAYERS = { mode: 'sat', threeD: true, trails: true }; // satellite, 3D relief, lift names
-const RESORT_BUBBLE_LAYERS = ['resorts', 'resorts-highlight'];
+const RESORT_BUBBLE_LAYERS = ['resorts', 'resorts-hit', 'resorts-highlight'];
 
 // Bubbles mean nothing at resort scale (and balloon when that close), so a flyover hides them
 function setResortBubblesVisible(visible) {
@@ -1967,7 +2071,8 @@ function createMarkers() {
     markers = resortData.map(resort => {
         const snowfall = getSnowfallForFilter(resort);
         const isRing = snowfall < NO_SNOW_THRESHOLD;
-        return { resort, baseRadius: isRing ? MIN_RADIUS : getRadius(snowfall), isRing };
+        const baseRadius = isRing ? DOT_RADIUS : Snow.flakeSize(snowfall) / 2;
+        return { resort, baseRadius, isRing, inches: snowfall };
     });
     refreshResortSource();
 

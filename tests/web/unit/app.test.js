@@ -2,34 +2,12 @@
  * Unit tests for pure functions from Powder web UI (app.js)
  *
  * These tests verify the pure utility functions used for:
- * - Bubble radius calculation
  * - Date formatting
  * - Snowfall filtering
  * - Chart data generation
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-
-describe('getRadius', () => {
-  it('returns MIN_RADIUS for zero snowfall', () => {
-    expect(getRadius(0)).toBe(5);
-  });
-
-  it('returns MIN_RADIUS for negative snowfall', () => {
-    expect(getRadius(-5)).toBe(5);
-  });
-
-  it('calculates correct radius for positive snowfall', () => {
-    // radius = MIN_RADIUS + (totalInches / 2)
-    expect(getRadius(10)).toBe(10); // 5 + (10/2) = 10
-    expect(getRadius(20)).toBe(15); // 5 + (20/2) = 15
-    expect(getRadius(40)).toBe(25); // 5 + (40/2) = 25
-  });
-
-  it('handles decimal values', () => {
-    expect(getRadius(5.5)).toBe(7.75); // 5 + (5.5/2) = 7.75
-  });
-});
 
 describe('formatDate', () => {
   it('formats YYYY-MM-DD to readable format', () => {
