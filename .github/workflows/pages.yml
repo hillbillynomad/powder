@@ -33,7 +33,11 @@ jobs:
     timeout-minutes: 60
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
+    env:
+      # Print lines as they happen: piped output is otherwise held back in 8 KB blocks, and a job
+      # killed for taking too long loses the last one, the one that says where it was
+      PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v5
 
@@ -51,6 +55,8 @@ jobs:
         run: poetry install --no-interaction
 
       - name: Generate forecast data
+        # The export stops itself after 30 min (cli.EXPORT_BUDGET_S); this is the backstop
+        timeout-minutes: 40
         run: poetry run powder --export-json --no-cache
 
       - name: Validate forecast data
@@ -69,13 +75,38 @@ jobs:
         # Optional layer (GFS temperature / snow frames): if NOAA's bucket is unreachable the
         # site still deploys and the UI just shows the Weather menu as unavailable
         continue-on-error: true
+        timeout-minutes: 10
         run: poetry run powder --export-overlays
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: 'powder/web'
-      - id: deployment
+
+      # GitHub's artifact list can lag the upload that just finished, and deploy-pages, which looks
+      # once, then fails with "No artifacts named github-pages" (actions/deploy-pages#451: lags of
+      # up to 46 s reported). So wait and try up to three times. Retry only this step, never the
+      # job: a second upload fails every later attempt with "Multiple artifacts".
+      - name: Let the artifact list catch up
+        run: sleep 10
+      - name: Publish
+        id: deploy1
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before publishing again
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 30
+      - name: Publish (second try)
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+      - name: Wait before publishing a last time
+        if: steps.deploy2.outcome == 'failure'
+        run: sleep 80
+      - name: Publish (last try)
+        id: deploy3
+        if: steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v5
 
   snow-log:

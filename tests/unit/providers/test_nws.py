@@ -16,6 +16,12 @@ def provider():
 
 
 @pytest.fixture
+def no_saved_elevations(monkeypatch):
+    """A new resort: its candidate elevations aren't in the file, so they are looked up live."""
+    monkeypatch.setattr("powder.providers.nws.saved_elevations", lambda: {})
+
+
+@pytest.fixture
 def us_resort():
     """A sample US resort for NWS tests."""
     return SkiResort(
@@ -414,7 +420,7 @@ class TestNWSProvider:
         assert provider.query_point(us_resort) == (us_resort.latitude, us_resort.longitude)
 
     @responses.activate
-    def test_query_point_moves_to_mid_mountain(self, provider, sample_resort):
+    def test_query_point_moves_to_mid_mountain(self, provider, sample_resort, no_saved_elevations):
         """Of the candidates, the one at mid-mountain elevation (8,413 ft) wins."""
         points = candidate_points(sample_resort.latitude, sample_resort.longitude)
         elevations = [6800 / 3.28084] * len(points)
@@ -424,9 +430,20 @@ class TestNWSProvider:
         assert provider.query_point(sample_resort) == points[3][:2]
 
     @responses.activate
-    def test_query_point_falls_back_on_error(self, provider, sample_resort):
+    def test_query_point_falls_back_on_error(self, provider, sample_resort, no_saved_elevations):
         responses.add(responses.GET, ELEVATION_URL, status=500)
         assert provider.query_point(sample_resort) == (sample_resort.latitude, sample_resort.longitude)
+
+    @responses.activate
+    def test_query_point_uses_saved_elevations(self, provider, sample_resort, monkeypatch):
+        """The same point as a live lookup, without asking for one."""
+        points = candidate_points(sample_resort.latitude, sample_resort.longitude)
+        elevations = [6800 / 3.28084] * len(points)
+        elevations[3] = 8400 / 3.28084
+        key = f"{sample_resort.latitude},{sample_resort.longitude}"
+        monkeypatch.setattr("powder.providers.nws.saved_elevations", lambda: {key: elevations})
+        assert provider.query_point(sample_resort) == points[3][:2]
+        assert len(responses.calls) == 0
 
     def test_pick_point_skips_missing_elevations(self):
         points = [(1.0, 1.0, 0.0), (2.0, 2.0, 1000.0)]

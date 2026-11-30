@@ -3,13 +3,18 @@
 NWS grid cells are 2.5 km, and resort coordinates sit at the base lodge, so the cell there is
 often well below the skiing (Palisades' base cell is 6,280 ft; one cell up the hill is 7,380 ft
 and forecasts ~40% more snow). We look up the grid cell for a nearby point at mid-mountain
-instead, picked from a ring of candidates with one call to Open-Meteo's free elevation API.
+instead, picked from rings of candidates by their elevation. The candidates' elevations never
+change, so they are saved in data/nws_elevations.json (scripts/fetch_nws_elevations.py); asking
+Open-Meteo's elevation API for them on every export cost more of its quota than all the weather.
+A resort that isn't in the file (new, or moved) is looked up live.
 Snowfall is grouped into the resort's local days (NWS times are UTC).
 """
 
+import json
 import math
 from datetime import date, datetime, timezone, tzinfo
-from typing import Optional
+from functools import lru_cache
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..cache import get_session
@@ -19,6 +24,7 @@ from ..resorts import SkiResort
 from .base import ForecastProvider
 
 ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
+ELEVATIONS_FILE = Path(__file__).resolve().parents[1] / "data" / "nws_elevations.json"
 SEARCH_RADII_M = (1000, 2000, 3000)
 SEARCH_BEARINGS = 8
 DISTANCE_PENALTY_FT_PER_KM = 150  # prefer close points: 1 km further must buy 150 ft closer to mid
@@ -49,6 +55,45 @@ def pick_point(
         if score < best_score:
             best, best_score = (lat, lon), score
     return best
+
+
+def needs_lookup(resort: SkiResort) -> bool:
+    """Whether mid-mountain is far enough above the resort's point to look for a better one."""
+    target_ft = mid_mountain_ft(resort.elevation_base_ft, resort.elevation_peak_ft)
+    return target_ft - resort.elevation_base_ft >= MIN_GAIN_FT
+
+
+def elevation_key(lat: float, lon: float) -> str:
+    return f"{lat},{lon}"
+
+
+def search_grid() -> dict:
+    """The candidate layout the saved elevations were fetched for."""
+    return {"radii_m": list(SEARCH_RADII_M), "bearings": SEARCH_BEARINGS}
+
+
+@lru_cache(maxsize=1)
+def saved_elevations() -> dict[str, list]:
+    """{"lat,lon": elevations (m) of candidate_points(lat, lon)}; empty if for another layout."""
+    try:
+        data = json.loads(ELEVATIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data["elevations_m"] if data.get("grid") == search_grid() else {}
+
+
+def fetch_elevations(points: list[tuple[float, float, float]]) -> list:
+    """Elevations (m) of the points from Open-Meteo. Costs one unit of its quota per point."""
+    response = get_session().get(
+        ELEVATION_URL,
+        params={
+            "latitude": ",".join(str(p[0]) for p in points),
+            "longitude": ",".join(str(p[1]) for p in points),
+        },
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json().get("elevation") or []
 
 
 def _local_tz(resort: SkiResort) -> tzinfo:
@@ -92,24 +137,17 @@ class NWSProvider(ForecastProvider):
     def query_point(self, resort: SkiResort) -> tuple[float, float]:
         """A point near the resort at about mid-mountain (the resort's own point on any failure)."""
         home = (resort.latitude, resort.longitude)
+        if not needs_lookup(resort):
+            return home
         target_ft = mid_mountain_ft(resort.elevation_base_ft, resort.elevation_peak_ft)
-        if target_ft - resort.elevation_base_ft < MIN_GAIN_FT:
-            return home
         points = candidate_points(resort.latitude, resort.longitude)
-        try:
-            response = get_session().get(
-                ELEVATION_URL,
-                params={
-                    "latitude": ",".join(str(p[0]) for p in points),
-                    "longitude": ",".join(str(p[1]) for p in points),
-                },
-                timeout=10,
-            )
-            response.raise_for_status()
-            elevations = response.json().get("elevation") or []
-        except Exception as e:
-            print(f"[{self.name}] Elevation lookup failed, using resort point: {e}")
-            return home
+        elevations = saved_elevations().get(elevation_key(resort.latitude, resort.longitude))
+        if elevations is None:
+            try:
+                elevations = fetch_elevations(points)
+            except Exception as e:
+                print(f"[{self.name}] Elevation lookup failed, using resort point: {e}")
+                return home
         if len(elevations) != len(points):
             return home
         return pick_point(points, elevations, target_ft)

@@ -10,7 +10,9 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+from powder.cache import get_traffic
 from powder.cli import (
+    build_all_resorts,
     fetch_all_forecasts,
     display_forecasts,
     build_resort_forecast_data,
@@ -334,6 +336,82 @@ class TestExportJson:
         with open(output_path) as f:
             data = json.load(f)
         assert len(data["resorts"]) == 2
+
+    @responses.activate
+    def test_asks_for_gfs_once(self, european_resort, tmp_path):
+        """Snowfall and conditions share one request, with the HTTP cache off (as deployed)."""
+        mock_all_api_endpoints()
+        export_json([european_resort], tmp_path / "forecasts.json")
+        gfs = [c for c in responses.calls if "models=gfs_global" in c.request.url]
+        assert len(gfs) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.cli
+class TestExportRetries:
+    """Resorts a request failed for are tried again at the end of the export."""
+
+    @staticmethod
+    def outcomes(monkeypatch, script):
+        """Build resorts from a script of (data, failed requests) per name, in call order."""
+        calls = []
+
+        def build(resort):
+            data, failed = script[resort.name].pop(0)
+            calls.append(resort.name)
+            get_traffic().failures.extend(["x/"] * failed)
+            return {"name": resort.name, "data": data}
+
+        monkeypatch.setattr("powder.cli.build_resort_forecast_data", build)
+        return calls
+
+    @pytest.fixture
+    def three(self, sample_resort):
+        return [replace(sample_resort, name=n) for n in "ABC"]
+
+    def test_only_failed_resorts_are_tried_again(self, three, monkeypatch, capsys):
+        calls = self.outcomes(monkeypatch, {
+            "A": [("part", 2), ("full", 0)], "B": [("full", 0)], "C": [("full", 0)]})
+        built = build_all_resorts(three)
+        assert calls == ["A", "B", "C", "A"]
+        assert [(b["name"], b["data"]) for b in built] == [("A", "full"), ("B", "full"), ("C", "full")]
+        assert "warning" not in capsys.readouterr().out
+
+    def test_second_try_is_kept_only_if_better(self, three, monkeypatch, capsys):
+        self.outcomes(monkeypatch, {
+            "A": [("first", 1), ("second", 3)], "B": [("first", 3), ("second", 1)], "C": [("full", 0)]})
+        built = build_all_resorts(three)
+        assert [b["data"] for b in built] == ["first", "second", "full"]
+        out = capsys.readouterr().out
+        assert "warning: A is missing data (x/ failed)" in out
+        assert "warning: B is missing data (x/ failed)" in out
+
+    def test_not_tried_again_while_the_server_may_not_be_asked(self, three, monkeypatch, capsys):
+        """A used-up daily quota: asking the healthy servers again would fix nothing."""
+        calls = self.outcomes(monkeypatch, {n: [("part", 1)] for n in "ABC"})
+        get_traffic().start_budget(1800)
+        get_traffic().rest("x/", 9180)
+        build_all_resorts(three)
+        assert calls == ["A", "B", "C"]
+        assert "warning: C is missing data" in capsys.readouterr().out
+
+    def test_no_second_pass_when_nothing_failed(self, three, monkeypatch, capsys):
+        calls = self.outcomes(monkeypatch, {n: [("full", 0)] for n in "ABC"})
+        build_all_resorts(three)
+        assert calls == ["A", "B", "C"]
+        assert "again" not in capsys.readouterr().out
+
+    def test_budget_ends_with_the_export(self, three, monkeypatch, tmp_path):
+        seen = []
+
+        def build(resort):
+            seen.append(get_traffic().deadline)
+            return {"name": resort.name}
+
+        monkeypatch.setattr("powder.cli.build_resort_forecast_data", build)
+        export_json(three, tmp_path / "forecasts.json")
+        assert all(d is not None for d in seen)
+        assert get_traffic().deadline is None
 
 
 @pytest.mark.integration

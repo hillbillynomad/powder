@@ -25,6 +25,9 @@ class OpenMeteoProvider(ForecastProvider):
 
     BASE_URL = "https://api.open-meteo.com/v1/forecast"
 
+    def __init__(self) -> None:
+        self._answer: tuple[dict, dict | None] | None = None  # last request's (params, answer)
+
     @property
     def name(self) -> str:
         return "Open-Meteo"
@@ -32,14 +35,17 @@ class OpenMeteoProvider(ForecastProvider):
     def _fetch(self, resort: SkiResort, days: int) -> dict | None:
         """One request for snowfall + hourly conditions at mid-mountain, 14 past days included.
 
-        get_snowfall_forecast and get_conditions build identical params, so the second of the
-        two is answered from the HTTP cache.
+        get_snowfall_forecast and get_conditions build identical params, so the second call on
+        the same provider object reuses the first one's answer. The HTTP cache can't be relied on
+        for that: the deploy export runs with --no-cache.
         """
         # Pinned to GFS global (labelled GFS in the UI): best_match picks a different model per
         # region, gfs_seamless switches to HRRR, and the snowfall calibration is fitted on GFS global.
         params = request_params(resort, days, HOURLY_FIELDS, model=MODEL)
         params["past_days"] = 14  # Include 14 days of historical data
-        return fetch(self.BASE_URL, params, self.name)
+        if self._answer is None or self._answer[0] != params:
+            self._answer = (params, fetch(self.BASE_URL, params, self.name))
+        return self._answer[1]
 
     def get_snowfall_forecast(
         self, resort: SkiResort, days: int = 7

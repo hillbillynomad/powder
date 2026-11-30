@@ -55,9 +55,19 @@ Deploy Forecasts workflow before publishing.
 python scripts/validate_export.py
 ```
 
+### fetch_nws_elevations.py
+
+Saves the elevations `NWSProvider.query_point` picks its mid-mountain point from to
+`powder/data/nws_elevations.json`, so an export doesn't look them up every time. Run after adding
+or moving a US resort, or changing the search rings in `powder/providers/nws.py`.
+
+```bash
+poetry run python scripts/fetch_nws_elevations.py
+```
+
 ## Data Schema
 
-Both scripts output JSON with the following resort structure:
+Both collection scripts output JSON with the following resort structure:
 
 ```json
 {

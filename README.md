@@ -116,6 +116,7 @@ powder/
 ├── forecast.py         # Data models, average calculation
 ├── resorts.py          # Resort dataclass, filtering
 ├── cache.py            # HTTP response caching (12hr TTL)
+├── traffic.py          # Waits, retries and time budget for weather requests
 ├── providers/
 │   ├── base.py         # Abstract ForecastProvider
 │   ├── open_meteo.py   # GFS model via Open-Meteo (global)

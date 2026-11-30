@@ -265,12 +265,22 @@ class TestOpenMeteoConditions:
         assert conditions[date(2024, 1, 16)].rain_in > 0
 
     @responses.activate
-    def test_get_conditions_same_params_as_forecast(self, provider, sample_resort):
+    def test_get_conditions_shares_the_forecast_request(self, provider, sample_resort):
         responses.add(responses.GET, "https://api.open-meteo.com/v1/forecast",
                       json={"daily": {"time": [], "snowfall_sum": []}, "hourly": self.HOURLY}, status=200)
         provider.get_snowfall_forecast(sample_resort, days=16)
+        assert len(provider.get_conditions(sample_resort, days=16)) == 2
+        assert len(responses.calls) == 1
+        provider.get_conditions(sample_resort, days=7)  # another request is not answered by it
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_answer_is_not_shared_between_resorts(self, provider, sample_resort, european_resort):
+        responses.add(responses.GET, "https://api.open-meteo.com/v1/forecast",
+                      json={"daily": {"time": [], "snowfall_sum": []}, "hourly": self.HOURLY}, status=200)
         provider.get_conditions(sample_resort, days=16)
-        assert responses.calls[0].request.url == responses.calls[1].request.url
+        provider.get_conditions(european_resort, days=16)
+        assert len(responses.calls) == 2
 
     @responses.activate
     def test_get_conditions_handles_errors_and_no_hourly(self, provider, sample_resort):
@@ -278,4 +288,4 @@ class TestOpenMeteoConditions:
         assert provider.get_conditions(sample_resort) == {}
         responses.replace(responses.GET, "https://api.open-meteo.com/v1/forecast",
                           json={"daily": {}}, status=200)
-        assert provider.get_conditions(sample_resort) == {}
+        assert OpenMeteoProvider().get_conditions(sample_resort) == {}

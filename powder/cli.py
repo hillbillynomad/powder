@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from .cache import set_cache_enabled
+from .cache import get_traffic, set_cache_enabled
 from .conditions import conditions_json, rate_snow
 from .forecast import DailyForecast, ForecastResult, calculate_avg_forecasts
 from .providers import (
@@ -23,12 +23,19 @@ from .providers import (
 from .resorts import SkiResort, filter_resorts, load_resorts
 from .webcams import webcams_for
 
+# A normal export takes about 2 minutes. Past this, requests fail at once (traffic.py), so a
+# server that is down, slow or telling us to wait can't keep the deploy job busy until it's killed.
+EXPORT_BUDGET_S = 30 * 60
 
-def fetch_all_forecasts(resort: SkiResort) -> dict[date, list[DailyForecast]]:
+
+def fetch_all_forecasts(
+    resort: SkiResort, gfs: OpenMeteoProvider | None = None
+) -> dict[date, list[DailyForecast]]:
     """Fetch forecasts from all providers and organize by date.
 
     Each provider is queried for its maximum supported forecast range.
-    Returns all dates that have at least one forecast.
+    Returns all dates that have at least one forecast. `gfs` is the provider object to ask for
+    GFS, for a caller that also wants its conditions: the two share one request.
 
     Uses regional providers for better accuracy:
     - Open-Meteo/GFS: Global baseline (16 days)
@@ -41,7 +48,7 @@ def fetch_all_forecasts(resort: SkiResort) -> dict[date, list[DailyForecast]]:
     """
     # Global providers (always used)
     providers_with_max_days = [
-        (OpenMeteoProvider(), 16),
+        (gfs or OpenMeteoProvider(), 16),
         (ECMWFProvider(), 10),
         (GEMProvider(), 10),
     ]
@@ -135,13 +142,14 @@ def build_resort_forecast_data(resort: SkiResort) -> dict:
     The forecast API with past_days=14 returns both historical and future data.
     We split the results into historical (before today) and forecast (today+future).
     """
-    all_forecasts = fetch_all_forecasts(resort)
+    gfs = OpenMeteoProvider()
+    all_forecasts = fetch_all_forecasts(resort, gfs)
     results = calculate_avg_forecasts(all_forecasts)
     
     today = date.today()
 
-    # Mid-mountain conditions + snow-quality rating per day (same Open-Meteo request, cached)
-    conditions = OpenMeteoProvider().get_conditions(resort, 16)
+    # Mid-mountain conditions + snow-quality rating per day (same Open-Meteo answer)
+    conditions = gfs.get_conditions(resort, 16)
 
     def add_conditions(entry: dict, day: date, snowfall_in: float) -> None:
         cond = conditions.get(day)
@@ -205,14 +213,52 @@ def build_resort_forecast_data(resort: SkiResort) -> dict:
     return data
 
 
+def build_all_resorts(resorts: list[SkiResort]) -> list[dict]:
+    """Forecast data for each resort, with a second try at the end for those a request failed for."""
+    traffic = get_traffic()
+
+    def build(resort: SkiResort) -> tuple[dict, list[str]]:
+        """The resort's data and the service of each request that failed for it."""
+        before = len(traffic.failures)
+        data = build_resort_forecast_data(resort)
+        return data, traffic.failures[before:]
+
+    built = []
+    for i, resort in enumerate(resorts, 1):
+        print(f"[{i}/{len(resorts)}] {resort.name}...")
+        built.append(build(resort))
+
+    again = [i for i, (_, failed) in enumerate(built) if failed]
+    if again:
+        # Give servers that asked to be left alone the time they asked for, then retry only the
+        # resorts for which one of the servers that failed may be asked by now
+        print(f"\n{len(again)} resorts had failed requests, trying them again...")
+        traffic.wait_for_blocked()
+        for i in again:
+            if all(traffic.refusal(service) for service in built[i][1]):
+                continue
+            print(f"[again] {resorts[i].name}...")
+            data, failed = build(resorts[i])
+            if len(failed) < len(built[i][1]):
+                built[i] = (data, failed)
+
+    for resort, (_, failed) in zip(resorts, built):
+        if failed:
+            print(f"warning: {resort.name} is missing data ({', '.join(sorted(set(failed)))} failed)")
+    return [data for data, _ in built]
+
+
 def export_json(resorts: list[SkiResort], output_path: Path) -> None:
     """Export forecast data for all resorts to JSON file."""
     print(f"Exporting forecasts for {len(resorts)} resorts...")
 
-    resort_data = []
-    for i, resort in enumerate(resorts, 1):
-        print(f"[{i}/{len(resorts)}] {resort.name}...")
-        resort_data.append(build_resort_forecast_data(resort))
+    traffic = get_traffic()
+    traffic.start_budget(EXPORT_BUDGET_S)
+    try:
+        resort_data = build_all_resorts(resorts)
+    finally:
+        traffic.end_budget()
+        print(traffic.summary())
 
     output = {
         "generated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

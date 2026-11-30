@@ -3,8 +3,8 @@
 from pathlib import Path
 
 import requests_cache
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+
+from .traffic import Traffic, TrafficAdapter, TrafficRetry
 
 # Cache location: ~/.cache/powder/http_cache.sqlite
 CACHE_DIR = Path.home() / ".cache" / "powder"
@@ -14,26 +14,28 @@ CACHE_PATH = CACHE_DIR / "http_cache"
 DEFAULT_TTL_HOURS = 12
 
 # Transient-failure retry policy (rate limits and upstream hiccups).
-# Honors Retry-After when the server sends it; otherwise exponential backoff.
+# Honors Retry-After when the server sends it, up to traffic.MAX_WAIT_S; otherwise exponential
+# backoff. traffic.py has the rest of the rules (what gets refused, what gets printed).
 RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 RETRY_TOTAL = 5
 RETRY_BACKOFF_FACTOR = 2.0  # sleeps ~2s, 4s, 8s, 16s, 32s
 
 
-def _build_retry_adapter() -> HTTPAdapter:
-    """Create an HTTPAdapter that retries 429/5xx responses with backoff."""
-    retry = Retry(
+def _build_retry_adapter(traffic: Traffic | None = None) -> TrafficAdapter:
+    """Create an adapter that retries 429/5xx responses with backoff."""
+    retry = TrafficRetry(
         total=RETRY_TOTAL,
         backoff_factor=RETRY_BACKOFF_FACTOR,
         status_forcelist=RETRY_STATUS_CODES,
         allowed_methods=("GET", "HEAD"),
         respect_retry_after_header=True,
     )
-    return HTTPAdapter(max_retries=retry)
+    return TrafficAdapter(traffic or Traffic(), retry)
 
 
-# Module-level session (initialized lazily)
+# Module-level session (initialized lazily) and the record of what it has asked of each server
 _session: requests_cache.CachedSession | None = None
+_traffic = Traffic()
 _cache_enabled: bool = True
 
 
@@ -50,7 +52,7 @@ def get_session() -> requests_cache.CachedSession:
     Returns a CachedSession when caching is enabled, or a session
     with caching disabled when --no-cache is used.
     """
-    global _session
+    global _session, _traffic
 
     if _session is None:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -73,11 +75,18 @@ def get_session() -> requests_cache.CachedSession:
             # Clear any existing cache entries for this request
             _session.settings.disabled = True
 
-        adapter = _build_retry_adapter()
+        _traffic = Traffic()
+        adapter = _build_retry_adapter(_traffic)
         _session.mount("https://", adapter)
         _session.mount("http://", adapter)
 
     return _session
+
+
+def get_traffic() -> Traffic:
+    """The current session's record of waits and failures."""
+    get_session()
+    return _traffic
 
 
 def clear_cache() -> None:

@@ -116,6 +116,9 @@ Add entries to `resorts.json`:
 
 Required fields: `name`, `country`, `region`, `latitude`, `longitude`, `elevation_base_ft`
 
+For a new or moved US resort, then run `poetry run python scripts/fetch_nws_elevations.py` (updates
+`nws_elevations.json`; a unit test fails until it is done).
+
 ## Webcams (`webcams.json`)
 
 Links to each resort's official webcam page(s), keyed by the exact resort `name`. They're shown as "Mountain Cams" in the resort panel and open in a new tab:

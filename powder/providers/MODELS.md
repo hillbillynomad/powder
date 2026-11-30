@@ -301,8 +301,10 @@ the raw model numbers ran 1.5-2.5x low, for two reasons we now correct
   (GFS, ECMWF, ICON, JMA, BOM) passes `elevation` = mid-mountain, so the downscaled temperature
   and the rain/snow split are for the skiing rather than the parking lot. NWS has no elevation
   parameter, so we ask for the grid cell of a nearby point at about mid-mountain: a ring of
-  candidates out to 3 km, ranked by one call to Open-Meteo's elevation API (`|elevation - mid|`
-  plus 150 ft per km of distance), falling back to the resort point.
+  candidates out to 3 km, ranked by elevation (`|elevation - mid|` plus 150 ft per km of
+  distance), falling back to the resort point. The candidates' elevations are saved in
+  `data/nws_elevations.json` (`scripts/fetch_nws_elevations.py`); only a resort missing from it
+  is looked up live.
 - **Rain/snow split and snow-to-liquid ratio.** Snow water is the hourly precipitation times a
   wet-bulb snow fraction at mid-mountain (above). (Open-Meteo's `snowfall` would be frozen water
   x 7, whatever the temperature; it is only a fallback now.) We apply

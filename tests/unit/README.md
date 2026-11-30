@@ -9,6 +9,8 @@ Fast, isolated unit tests for Powder's core Python modules. These tests use mock
 | `powder/forecast.py` | `test_forecast.py` | 14 | Forecast data structures and averaging |
 | `powder/resorts.py` | `test_resorts.py` | 27 | Resort loading, filtering, elevation |
 | `powder/cache.py` | `test_cache.py` | 6 | HTTP caching functionality |
+| `powder/traffic.py` | `test_traffic.py` | 27 | Waits, retries, breaker and time budget (local server) |
+| `powder/data/nws_elevations.json` | `test_nws_elevations.py` | 67 | Saved terrain heights cover every US resort |
 | `powder/providers/*` | `providers/*.py` | 60+ | Weather API providers |
 
 ## Running Unit Tests
