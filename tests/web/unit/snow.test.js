@@ -203,18 +203,36 @@ describe('freshSnowColor', () => {
   });
 });
 
+describe('upcomingDays and totalInches', () => {
+  const days = [
+    { date: '2026-11-29', avg_inches: 5 },
+    { date: '2026-12-01', avg_inches: 1.1 },
+    { date: '2026-11-30', avg_inches: 2.2 },
+  ];
+
+  it('drops days before today at the resort and sorts the rest', () => {
+    expect(S.upcomingDays(days, '2026-11-30').map(d => d.date)).toEqual(['2026-11-30', '2026-12-01']);
+    expect(S.upcomingDays(undefined, '2026-11-30')).toEqual([]);
+  });
+
+  it('adds up to one decimal', () => {
+    expect(S.totalInches(S.upcomingDays(days, '2026-11-30'))).toBe(3.3);
+    expect(S.totalInches([{}])).toBe(0);
+  });
+});
+
 describe('globe flake size and opacity', () => {
   it('grows with the square root of the snowfall and stops at the cap', () => {
     expect(S.flakeSize(0)).toBe(8);
-    expect(S.flakeSize(30)).toBe(18);
-    expect(S.flakeSize(120)).toBe(28);
+    expect(S.flakeSize(15)).toBe(18);
+    expect(S.flakeSize(60)).toBe(28);
     expect(S.flakeSize(500)).toBe(28);
     expect(S.flakeSize(-3)).toBe(8);
   });
 
   it('gets more solid with more snow, between 0.55 and 1', () => {
     expect(S.flakeOpacity(0)).toBe(0.55);
-    expect(S.flakeOpacity(60)).toBe(1);
+    expect(S.flakeOpacity(30)).toBe(1);
     expect(S.flakeOpacity(200)).toBe(1);
   });
 });

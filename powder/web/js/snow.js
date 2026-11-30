@@ -157,18 +157,33 @@
             lineM + 1000, white(1)];
     }
 
+    // Totals, ranking and flake size use this window only: forecasts further out are little
+    // better than the long-term average, so they are shown as an outlook but not counted
+    const NEAR_DAYS = 7;
+
+    // The forecast from the resort's own today on: the export splits past from forecast by the
+    // exporting machine's date, so resorts ahead of it can still carry yesterday
+    function upcomingDays(days, todayIso) {
+        return (days || []).filter(d => !todayIso || d.date >= todayIso)
+            .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    }
+
+    function totalInches(days) {
+        return Math.round((days || []).reduce((t, d) => t + (d.avg_inches || 0), 0) * 10) / 10;
+    }
+
     // Globe marker: flake width in px grows with the square root of the snowfall, hard-capped
     // so a huge storm can't bury its neighbours
     function flakeSize(inches) {
-        return 8 + 20 * Math.sqrt(Math.min(1, Math.max(0, inches) / 120));
+        return 8 + 20 * Math.sqrt(Math.min(1, Math.max(0, inches) / 60));
     }
 
     function flakeOpacity(inches) {
-        return 0.55 + 0.45 * Math.min(1, Math.max(0, inches) / 60);
+        return 0.55 + 0.45 * Math.min(1, Math.max(0, inches) / 30);
     }
 
     const api = {
-        flakeSize, flakeOpacity,
+        flakeSize, flakeOpacity, NEAR_DAYS, upcomingDays, totalInches,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
         freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,

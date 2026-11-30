@@ -871,14 +871,30 @@ function installMapInteractions() {
     map.on('movestart', hideHoverPopup);
 }
 
+// The forecast days from the resort's today on, and the first 7 of them
+function upcomingForecast(resort) {
+    const days = resort.daily_forecasts || [];
+    return Snow ? Snow.upcomingDays(days, Snow.todayIsoIn(resort.timezone)) : days;
+}
+
+function nearForecast(resort) {
+    return upcomingForecast(resort).slice(0, Snow ? Snow.NEAR_DAYS : 7);
+}
+
+// Forecast snow that counts toward ranking and marker size: the next 7 days
+function getForecastInches(resort) {
+    const days = resort.daily_forecasts || [];
+    return Snow && days.length ? Snow.totalInches(nearForecast(resort)) : resort.total_snowfall_inches || 0;
+}
+
 // Get snowfall value based on current filter selection
 function getSnowfallForFilter(resort) {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
-        case 'forecast': return resort.total_snowfall_inches || 0;
+        case 'forecast': return getForecastInches(resort);
         case 'historical': return resort.total_historical_inches || 0;
-        case 'total': return (resort.total_snowfall_inches || 0) + (resort.total_historical_inches || 0);
-        default: return resort.total_snowfall_inches || 0;
+        case 'total': return getForecastInches(resort) + (resort.total_historical_inches || 0);
+        default: return getForecastInches(resort);
     }
 }
 
@@ -886,10 +902,10 @@ function getSnowfallForFilter(resort) {
 function getFilterLabel() {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
-        case 'forecast': return 'Forecasted';
+        case 'forecast': return '7-day';
         case 'historical': return 'Recent (14 days)';
         case 'total': return 'Total';
-        default: return 'Forecasted';
+        default: return '7-day';
     }
 }
 
@@ -1284,14 +1300,14 @@ function shortDay(iso) {
 function detailInsightsHtml(resort) {
     if (!Snow) return '';
     const lines = [];
-    const sum = Snow.agreementSummary(resort.daily_forecasts || [], 7);
+    const sum = Snow.agreementSummary(nearForecast(resort), 7);
     if (sum.totalLo !== null) {
         const range = `${sum.totalLo.toFixed(0)}–${sum.totalHi.toFixed(0)}"`;
         lines.push(`<span class="insight agree-${sum.level}" title="Range of each model's 7-day total">` +
             `<span class="agree-chip agree-${sum.level}"></span>Next 7 days: models say ${range}` +
             ` · agree on ${sum.agreeDays} of ${sum.totalDays} days</span>`);
     }
-    const best = Snow.bestDay(resort.daily_forecasts || []);
+    const best = Snow.bestDay(nearForecast(resort));
     if (best && best.avg_inches >= 1) {
         const q = Snow.qualityLabel(best.conditions.quality);
         lines.push(`<span class="insight" title="${escapeHtml(q.hint)}">Best day: ${shortDay(best.date)} · ` +
@@ -1303,9 +1319,9 @@ function detailInsightsHtml(resort) {
 function hoverInsightsHtml(resort) {
     if (!Snow) return '';
     const parts = [];
-    const sum = Snow.agreementSummary(resort.daily_forecasts || [], 7);
+    const sum = Snow.agreementSummary(nearForecast(resort), 7);
     if (sum.level) parts.push(`<span class="agree-chip agree-${sum.level}"></span>${Snow.AGREEMENT_TEXT[sum.level]}`);
-    const best = Snow.bestDay(resort.daily_forecasts || []);
+    const best = Snow.bestDay(nearForecast(resort));
     if (best && best.avg_inches >= 1) {
         parts.push(`${shortDay(best.date)}: ${Snow.qualityLabel(best.conditions.quality).label.toLowerCase()}`);
     }
@@ -1354,12 +1370,24 @@ function buildDetailContent(resort) {
             forecastRows = `<tr class="section-header"><td colspan="${3 + numSourceCols}">Upcoming Forecast</td></tr>`;
         }
         const sortedForecasts = [...(resort.daily_forecasts || [])].sort((a, b) => b.date.localeCompare(a.date));
+        // Newest first, so the days past the counted window come first, set apart and dimmed
+        const near = nearForecast(resort);
+        const first = near.length ? near[0].date : '';
+        const last = near.length ? near[near.length - 1].date : '';
+        const header = (text) => `<tr class="section-header"><td colspan="${3 + numSourceCols}">${text}</td></tr>`;
+        let section = null;
         for (const day of sortedForecasts) {
+            const outlook = day.date > last;
+            const name = outlook ? 'Longer outlook (low confidence)' : day.date < first ? 'Earlier' : 'Next 7 days';
+            if (sortedForecasts.length > near.length && section !== name) {
+                forecastRows += header(name);
+                section = name;
+            }
             const sourceCells = sources.map(s => {
                 const val = day.sources && day.sources[s] !== undefined ? day.sources[s] : '-';
                 return `<td class="source">${val !== '-' ? val + '"' : val}</td>`;
             }).join('');
-            forecastRows += `<tr><td class="date">${formatDate(day.date)}</td><td class="avg">${day.avg_inches}"${agreementChipHtml(day.sources)}</td>${qualityCellHtml(day)}${sourceCells}</tr>`;
+            forecastRows += `<tr${outlook ? ' class="outlook"' : ''}><td class="date">${formatDate(day.date)}</td><td class="avg">${day.avg_inches}"${agreementChipHtml(day.sources)}</td>${qualityCellHtml(day)}${sourceCells}</tr>`;
         }
     }
 
@@ -1376,6 +1404,12 @@ function buildDetailContent(resort) {
 
     const elevationText = getElevationText(resort);
 
+    // The full-length total stays visible, apart from the number that ranks the resort
+    const upcoming = upcomingForecast(resort);
+    const outlookNote = filter !== 'historical' && Snow && upcoming.length > Snow.NEAR_DAYS
+        ? `<div class="outlook-note">${upcoming.length}-day outlook: ${Snow.totalInches(upcoming).toFixed(1)}" · low confidence past day ${Snow.NEAR_DAYS}</div>`
+        : '';
+
     return `
         <div class="detail-header">
             <h2>${resort.name}</h2>
@@ -1389,6 +1423,7 @@ function buildDetailContent(resort) {
         <div class="detail-total">
             <div class="value">${displaySnowfall.toFixed(1)}"</div>
             <div class="label">${displayLabel}</div>
+            ${outlookNote}
             ${detailInsightsHtml(resort)}
         </div>
         <div id="detail-chart-container"></div>

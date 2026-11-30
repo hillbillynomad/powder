@@ -1000,6 +1000,8 @@ body {
 
 .forecast-table tr:hover { background: var(--color-accent-10); }
 .forecast-table .date { font-weight: 500; }
+.forecast-table tr.outlook td { opacity: 0.55; }
+.detail-total .outlook-note { margin-top: 4px; font-size: 0.75rem; color: var(--color-text-muted); }
 .forecast-table .avg { color: var(--color-accent); font-weight: 600; }
 .forecast-table .source { color: var(--color-text-muted); font-size: 0.75rem; }
 
