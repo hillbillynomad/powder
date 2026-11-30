@@ -91,6 +91,14 @@ test.describe('Map with data', () => {
     expect(view.lng).toBeCloseTo(-119.5, 0);
   });
 
+  test('the zoomed-out globe shows snowflakes with resort names', async ({ page }) => {
+    await waitForMarkers(page);
+    for (const layer of ['resorts', 'trails-resort-names']) {
+      await expect.poll(() => page.evaluate((id) => window.__map.queryRenderedFeatures({ layers: [id] }).length, layer),
+        { timeout: 20000 }).toBeGreaterThan(0);
+    }
+  });
+
   test('resort names are plain text that fades out as you zoom in, with no trail image overlay', async ({ page }) => {
     await waitForMarkers(page);
     const result = await page.evaluate(async () => {

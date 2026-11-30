@@ -37,7 +37,6 @@ globalThis.ApexCharts = class {
 };
 
 // Constants from app.js
-globalThis.MIN_RADIUS = 5;
 globalThis.COUNTRY_NAMES = {
   'AD': 'Andorra', 'AR': 'Argentina', 'AT': 'Austria', 'AU': 'Australia',
   'BG': 'Bulgaria', 'CA': 'Canada', 'CH': 'Switzerland', 'CL': 'Chile',
@@ -49,11 +48,6 @@ globalThis.COUNTRY_NAMES = {
 
 // Pure functions extracted from app.js for testing
 // These are exact copies of the functions from app.js
-
-globalThis.getRadius = function(totalInches) {
-  if (totalInches <= 0) return MIN_RADIUS;
-  return MIN_RADIUS + (totalInches / 2);
-};
 
 globalThis.getCountryName = function(code) {
   return COUNTRY_NAMES[code] || code;

@@ -157,7 +157,18 @@
             lineM + 1000, white(1)];
     }
 
+    // Globe marker: flake width in px grows with the square root of the snowfall, hard-capped
+    // so a huge storm can't bury its neighbours
+    function flakeSize(inches) {
+        return 8 + 20 * Math.sqrt(Math.min(1, Math.max(0, inches) / 120));
+    }
+
+    function flakeOpacity(inches) {
+        return 0.55 + 0.45 * Math.min(1, Math.max(0, inches) / 60);
+    }
+
     const api = {
+        flakeSize, flakeOpacity,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
         freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,

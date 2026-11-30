@@ -202,3 +202,19 @@ describe('freshSnowColor', () => {
     expect(expr[10]).toBe('rgba(255, 255, 255, 0.5)');
   });
 });
+
+describe('globe flake size and opacity', () => {
+  it('grows with the square root of the snowfall and stops at the cap', () => {
+    expect(S.flakeSize(0)).toBe(8);
+    expect(S.flakeSize(30)).toBe(18);
+    expect(S.flakeSize(120)).toBe(28);
+    expect(S.flakeSize(500)).toBe(28);
+    expect(S.flakeSize(-3)).toBe(8);
+  });
+
+  it('gets more solid with more snow, between 0.55 and 1', () => {
+    expect(S.flakeOpacity(0)).toBe(0.55);
+    expect(S.flakeOpacity(60)).toBe(1);
+    expect(S.flakeOpacity(200)).toBe(1);
+  });
+});
