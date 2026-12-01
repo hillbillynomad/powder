@@ -182,8 +182,19 @@
         return 0.55 + 0.45 * Math.min(1, Math.max(0, inches) / 30);
     }
 
+    // Which of the overlapping flakes [{x, y, inches}] the pointer means (an index, -1 for none):
+    // the closest. Those within TIE_PX of it look like a single flake on the zoomed-out globe, so
+    // there it is the snowiest, the one drawn on top and named.
+    const TIE_PX = 2;
+    function pickFlake(point, flakes) {
+        const dist = flakes.map(f => Math.hypot(f.x - point.x, f.y - point.y));
+        const reach = Math.min(...dist) + TIE_PX;
+        return flakes.reduce((best, f, i) =>
+            dist[i] <= reach && (best < 0 || f.inches > flakes[best].inches) ? i : best, -1);
+    }
+
     const api = {
-        flakeSize, flakeOpacity, NEAR_DAYS, upcomingDays, totalInches,
+        flakeSize, flakeOpacity, pickFlake, NEAR_DAYS, upcomingDays, totalInches,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
         freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,

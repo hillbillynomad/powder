@@ -236,3 +236,32 @@ describe('globe flake size and opacity', () => {
     expect(S.flakeOpacity(200)).toBe(1);
   });
 });
+
+describe('pickFlake', () => {
+  const at = { x: 100, y: 100 };
+
+  it('is the closest flake, however the overlapping ones are ordered or sized', () => {
+    const near = { x: 101, y: 100, inches: 0.5 };
+    const far = { x: 109, y: 100, inches: 30 };
+    expect(S.pickFlake(at, [far, near])).toBe(1);
+    expect(S.pickFlake(at, [near, far])).toBe(0);
+  });
+
+  it('is the snowiest of flakes too close together to tell apart', () => {
+    const cluster = [
+      { x: 100, y: 100, inches: 14 }, { x: 101, y: 100, inches: 25 }, { x: 100, y: 101.5, inches: 21 },
+      { x: 106, y: 100, inches: 60 },
+    ];
+    expect(S.pickFlake(at, cluster)).toBe(1);
+  });
+
+  it('measures that from the closest flake, not from the pointer', () => {
+    expect(S.pickFlake(at, [{ x: 106, y: 100, inches: 3 }, { x: 107, y: 100, inches: 9 }])).toBe(1);
+    expect(S.pickFlake(at, [{ x: 106, y: 100, inches: 3 }, { x: 109, y: 100, inches: 9 }])).toBe(0);
+  });
+
+  it('keeps the first of equals and finds nothing among no flakes', () => {
+    expect(S.pickFlake(at, [{ x: 100, y: 100, inches: 2 }, { x: 100, y: 100, inches: 2 }])).toBe(0);
+    expect(S.pickFlake(at, [])).toBe(-1);
+  });
+});

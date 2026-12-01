@@ -618,6 +618,11 @@ function createTestHooks() {
             const pt = map.project([entry.resort.longitude, entry.resort.latitude]);
             return map.queryRenderedFeatures([pt.x, pt.y], { layers: ['resorts'] }).length > 0;
         },
+        // The resort a click at this point of the map would open
+        resortAt(x, y) {
+            const entry = markerAt({ x, y });
+            return entry && { name: entry.resort.name, lng: entry.resort.longitude, lat: entry.resort.latitude };
+        },
         layerVisibility: (id) => (map.getLayer(id) ? map.getLayoutProperty(id, 'visibility') : null),
         hasTerrain: () => !!map.getTerrain(),
         weather: () => (weather ? weather.getState() : null),
@@ -838,23 +843,34 @@ function refreshResortSource() {
     source.setData({ type: 'FeatureCollection', features });
 }
 
+// The displayed resort under a point of the map, if any. MapLibre reports every circle covering
+// the point, the last one drawn first, including resorts on the far side of the globe.
+function markerAt(point) {
+    const hits = map.queryRenderedFeatures([point.x, point.y], { layers: ['resorts-hit'] })
+        .map(f => markers[f.properties.idx])
+        .filter(m => m && !map.transform.isLocationOccluded({ lng: m.resort.longitude, lat: m.resort.latitude }));
+    return hits[Snow.pickFlake(point, hits.map(m => {
+        const { x, y } = map.project([m.resort.longitude, m.resort.latitude]);
+        return { x, y, inches: m.inches };
+    }))] || null;
+}
+
 function installMapInteractions() {
-    map.on('mouseenter', 'resorts-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', 'resorts-hit', () => {
-        map.getCanvas().style.cursor = '';
-        if (!isTouchDevice) scheduleHideHoverPopup();
-    });
-    if (!isTouchDevice) {
-        map.on('mousemove', 'resorts-hit', (e) => {
-            const feature = e.features && e.features[0];
-            const entry = feature && markers[feature.properties.idx];
+    // Not MapLibre's per-layer mouseenter / mouseleave: those count the far side of the globe too
+    let hovering = false;
+    const setHover = (entry) => {
+        map.getCanvas().style.cursor = entry ? 'pointer' : '';
+        if (!isTouchDevice) {
             if (entry) showHoverPopup(entry.resort);
-        });
-    }
+            else if (hovering) scheduleHideHoverPopup();
+        }
+        hovering = !!entry;
+    };
+    map.on('mousemove', (e) => setHover(markerAt(e.point)));
+    map.on('mouseout', () => setHover(null));
     map.on('click', (e) => {
         setMenuOpen(false);
-        const hits = map.queryRenderedFeatures(e.point, { layers: ['resorts-hit'] });
-        const entry = hits.length ? markers[hits[0].properties.idx] : null;
+        const entry = markerAt(e.point);
         if (entry) {
             if (isTouchDevice) hideHoverPopup();
             toggleDetail(entry.resort);

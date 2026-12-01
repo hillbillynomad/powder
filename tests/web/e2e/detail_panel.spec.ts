@@ -86,7 +86,7 @@ test.describe('Detail Panel with Data', () => {
     await expect(page.locator('.forecast-table thead')).toContainText('Type');
     // every forecast row with 2+ models gets a dot whose tooltip lists each model
     const dot = page.locator('.forecast-table .agree-chip').first();
-    if (await dot.count()) await expect(dot).toHaveAttribute('title', /Models (agree|differ|disagree): /);
+    if (await dot.count()) await expect(dot).toHaveAttribute('title', /Models (agree|differ a little|disagree): /);
   });
 
   test('back bar returns from details to the list', async ({ page }) => {
