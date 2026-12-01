@@ -1,7 +1,7 @@
 /**
  * E2E tests for map functionality
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, Page } from '@playwright/test';
 import { waitForMarkers, markerCount, clickFirstMarker } from './helpers';
 
 test.describe('Map Functionality', () => {
@@ -141,7 +141,7 @@ test.describe('Map with data', () => {
     await expect(detailContent.locator('h2')).toHaveText(name);
   });
 
-  test('hovering previews the resort a click would open, and nothing where only the far side lies', async ({ page, isMobile }) => {
+  test('hovering previews the resort a click would open, and nothing in the space around the globe', async ({ page, isMobile }) => {
     test.skip(isMobile, 'no hover on touch devices');
     const first = await page.evaluate(() => window.__powder.revealFirstMarker());
     await page.waitForFunction(() => window.__powder.firstMarkerRendered(), undefined, { timeout: 20000 });
@@ -153,16 +153,25 @@ test.describe('Map with data', () => {
     await expect(popup).toContainText(first!.name);
     expect(await cursor()).toBe('pointer');
 
-    // a spot of the globe's face with a resort behind it and none on it
+    // a spot in the empty space around the globe where MapLibre would still find a visible resort,
+    // the one at the nearest horizon
     const bare = await page.evaluate(async () => {
       const map = window.__map;
       map.jumpTo({ center: [-110, 40], zoom: map.getMinZoom(), pitch: 0, bearing: 0 });
       await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
+      map.addLayer({ id: 'test-circles', type: 'circle', source: 'resorts', paint: { 'circle-radius': 10, 'circle-opacity': 0 } });
+      await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
       const rect = map.getCanvas().getBoundingClientRect();
+      const { resorts } = await (await fetch('data/forecasts.json')).json();
+      const flakes = resorts.map((r: any) => map.project([r.longitude, r.latitude]));
+      const empty = (x: number, y: number) => flakes.every((f: any) => Math.hypot(f.x - x, f.y - y) > 40);
+      const visible = ({ geometry: { coordinates: [lng, lat] } }: any) => !map.transform.isLocationOccluded({ lng, lat });
       for (let x = 20; x < rect.width; x += 4) {
         for (let y = 20; y < rect.height; y += 4) {
-          if (map.queryRenderedFeatures([x, y], { layers: ['resorts-hit'] }).length && !window.__powder.resortAt(x, y)
-            && document.elementFromPoint(rect.left + x, rect.top + y) === map.getCanvas()) {
+          if (map.queryRenderedFeatures([x, y], { layers: ['test-circles'] }).some(visible) && empty(x, y)
+            && document.elementFromPoint(rect.left + x, rect.top + y) === map.getCanvas()
+            && !map.transform.isPointOnMapSurface({ x, y })) {
+            map.removeLayer('test-circles');
             return { x: rect.left + x, y: rect.top + y };
           }
         }
@@ -185,45 +194,73 @@ test.describe('Map with data', () => {
     await expect(popup).toBeHidden();
   });
 
-  test('a point of the globe belongs to the closest resort on the near side', async ({ page }) => {
+  // Every point of a grid, and every resort's own spot, against the flakes MapLibre drew there
+  const checkView = (page: Page) => page.evaluate(() => {
+    const map = window.__map;
+    const { clientWidth: w, clientHeight: h } = map.getCanvas();
+    return fetch('data/forecasts.json').then(r => r.json()).then(({ resorts }) => {
+      const shown = resorts
+        .filter((r: any) => !map.transform.isLocationOccluded({ lng: r.longitude, lat: r.latitude }))
+        .map((r: any) => ({ name: r.name, ...map.project([r.longitude, r.latitude]) }));
+      const onScreen = shown.filter((r: any) => r.x > 5 && r.y > 5 && r.x < w - 5 && r.y < h - 5);
+      const wrong: string[] = [];
+      let picked = 0;
+      const check = (x: number, y: number) => {
+        const pick = window.__powder.resortAt(x, y);
+        const far = (r: any) => Math.hypot(r.x - x, r.y - y);
+        const closest = Math.min(...shown.map(far));
+        const drawn = (name: string) => map.queryRenderedFeatures([[x - 3, y - 3], [x + 3, y + 3]], { layers: ['resorts'] })
+          .some((f: any) => f.properties.name === name);
+        if (pick) picked++;
+        const mine = pick && shown.find((r: any) => r.name === pick.name);
+        const right = closest <= 3 ? !!mine && far(mine) <= closest + 2.01 // any flake is wider than this
+          : !pick || (!!mine && drawn(pick.name));
+        if (!right) wrong.push(`${pick && pick.name} at ${Math.round(x)},${Math.round(y)}, ${mine && Math.round(far(mine))} px away`);
+      };
+      for (let x = 10; x < w; x += 15) for (let y = 10; y < h; y += 15) check(x, y);
+      onScreen.forEach((r: any) => check(r.x, r.y));
+      return { picked, shown: onScreen.length, wrong };
+    });
+  });
+
+  const jump = (page: Page, view: object) => page.evaluate(async (v) => {
+    const map = window.__map;
+    map.jumpTo({ zoom: map.getMinZoom(), pitch: 0, bearing: 0, ...v });
+    await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
+  }, view);
+
+  test('a point of the map belongs to the closest flake drawn there', async ({ page }) => {
     await waitForMarkers(page);
-    const views = [
-      { center: [-110, 40] }, // zoomed out: the US in front, Japan and the Alps behind the globe
-      { center: [10, 46] },
+    for (const view of [
+      { center: [-110, 40] }, // zoomed out: Japan and the Alps at the horizon
+      { center: [140, 38] }, // resorts all round the horizon
       { center: [10, 46.5], zoom: 6 },
-    ];
-    for (const view of views) {
-      const result = await page.evaluate(async (v) => {
-        const map = window.__map;
-        const { resorts } = await (await fetch('data/forecasts.json')).json();
-        map.jumpTo({ zoom: map.getMinZoom(), ...v, pitch: 0, bearing: 0 });
-        await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
-        const hidden = (r: any) => map.transform.isLocationOccluded({ lng: r.longitude, lat: r.latitude });
-        const at = (r: any) => map.project([r.longitude, r.latitude]);
-        const { clientWidth: w, clientHeight: h } = map.getCanvas();
-        const wrong: string[] = [];
-        let picked = 0, behind = 0;
-        for (let x = 10; x < w; x += 15) {
-          for (let y = 10; y < h; y += 15) {
-            const covering = map.queryRenderedFeatures([x, y], { layers: ['resorts-hit'] })
-              .map((f: any) => resorts.find((r: any) => r.name === f.properties.name));
-            const shown = covering.filter((r: any) => !hidden(r));
-            behind += covering.length - shown.length;
-            const pick = window.__powder.resortAt(x, y);
-            if (pick) picked++;
-            const far = (r: any) => { const p = at(r); return Math.hypot(p.x - x, p.y - y); };
-            const mine = pick && shown.find((r: any) => r.name === pick.name);
-            const right = shown.length ? mine && far(mine) <= Math.min(...shown.map(far)) + 2.01 : !pick;
-            if (!right) wrong.push(`${pick && pick.name} at ${x},${y}`);
-          }
-        }
-        return { picked, behind, wrong };
-      }, view);
-      expect(result.picked, JSON.stringify(view)).toBeGreaterThan(0);
+      { center: [8, 46], zoom: 5, pitch: 60, bearing: 40 },
+    ]) {
+      await jump(page, view);
+      const result = await checkView(page);
       expect(result.wrong, JSON.stringify(view)).toEqual([]);
-      // the trap this guards against: MapLibre itself does report circles behind the globe
-      if (!view.zoom) expect(result.behind).toBeGreaterThan(0);
+      expect(result.shown, JSON.stringify(view)).toBeGreaterThan(0);
+      expect(result.picked, JSON.stringify(view)).toBeGreaterThan(0);
     }
+  });
+
+  test('flakes answer in a steep view with 3D relief', async ({ page }) => {
+    await page.goto('/?lat=40.6&lng=-111.6&z=9&p=75&b=30&base=sat&labels=0&terrain=0&3d=1&trails=0');
+    await waitForMarkers(page);
+    await page.waitForFunction(() => window.__powder.hasTerrain(), undefined, { timeout: 20000 });
+    await jump(page, { center: [-111.6, 40.6], zoom: 9, pitch: 75, bearing: 30 });
+    const spot = await page.evaluate(() => {
+      const map = window.__map;
+      const rect = map.getCanvas().getBoundingClientRect();
+      const { x, y } = map.project([-111.5081, 40.6514]); // beside the Park City flakes
+      const pick = window.__powder.resortAt(x, y);
+      const at = pick && map.project([pick.lng, pick.lat]);
+      return at && { name: window.__powder.resortAt(at.x, at.y)!.name, x: rect.left + at.x, y: rect.top + at.y };
+    });
+    expect(spot).not.toBeNull();
+    await page.mouse.click(spot!.x, spot!.y);
+    await expect(page.locator('#details-content h2')).toHaveText(spot!.name, { timeout: 15000 });
   });
 });
 

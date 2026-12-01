@@ -182,7 +182,20 @@
         return 0.55 + 0.45 * Math.min(1, Math.max(0, inches) / 30);
     }
 
-    // Which of the overlapping flakes [{x, y, inches}] the pointer means (an index, -1 for none):
+    // How much larger (or smaller) MapLibre draws a marker at height y of a tilted map: half the
+    // perspective of the ground there, 1 at the middle.
+    function tiltScale(y, height, pitchDeg, fovDeg) {
+        const rad = Math.PI / 180;
+        const t = (2 * y / height - 1) * Math.tan(fovDeg / 2 * rad);
+        return 0.5 + 0.5 * Math.max(0, 1 + t * Math.tan(pitchDeg * rad));
+    }
+
+    // Is the point on this flake {x, y, radius}? (a pixel over for rounding and the soft edge)
+    function onFlake(point, flake) {
+        return Math.hypot(flake.x - point.x, flake.y - point.y) <= flake.radius + 1;
+    }
+
+    // Which of the flakes [{x, y, inches}] under the pointer it means (an index, -1 for none):
     // the closest. Those within TIE_PX of it look like a single flake on the zoomed-out globe, so
     // there it is the snowiest, the one drawn on top and named.
     const TIE_PX = 2;
@@ -194,7 +207,7 @@
     }
 
     const api = {
-        flakeSize, flakeOpacity, pickFlake, NEAR_DAYS, upcomingDays, totalInches,
+        flakeSize, flakeOpacity, tiltScale, onFlake, pickFlake, NEAR_DAYS, upcomingDays, totalInches,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
         freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,

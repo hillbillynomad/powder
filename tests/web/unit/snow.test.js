@@ -265,3 +265,27 @@ describe('pickFlake', () => {
     expect(S.pickFlake(at, [])).toBe(-1);
   });
 });
+
+describe('tiltScale', () => {
+  it('leaves a flat map and the middle of a tilted one alone', () => {
+    for (const y of [0, 370, 740]) expect(S.tiltScale(y, 740, 0, 36.87)).toBe(1);
+    expect(S.tiltScale(370, 740, 75, 36.87)).toBe(1);
+  });
+
+  it('enlarges the foreground and shrinks the distance, as MapLibre draws them', () => {
+    expect(S.tiltScale(692, 740, 60, 36.87)).toBeCloseTo(1.25, 2); // measured: 11 px for 9
+    expect(S.tiltScale(175, 740, 60, 36.87)).toBeCloseTo(0.85, 2);
+    expect(S.tiltScale(0, 740, 85, 36.87)).toBe(0.5); // above the horizon
+  });
+});
+
+describe('onFlake', () => {
+  const flake = { x: 100, y: 100, radius: 10 };
+
+  it('reaches as far as the flake, plus a pixel', () => {
+    expect(S.onFlake({ x: 100, y: 100 }, flake)).toBe(true);
+    expect(S.onFlake({ x: 111, y: 100 }, flake)).toBe(true);
+    expect(S.onFlake({ x: 111.1, y: 100 }, flake)).toBe(false);
+    expect(S.onFlake({ x: 109, y: 109 }, flake)).toBe(false); // a circle, not its box
+  });
+});

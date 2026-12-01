@@ -770,14 +770,6 @@ function addResortLayer() {
         },
         paint: { 'icon-opacity': ['get', 'a'] },
     });
-    // Invisible circles take the pointer. Symbols are hit-tested where they were last placed,
-    // which trails the camera: right after a jump, old flakes still answer under the cursor.
-    map.addLayer({
-        id: 'resorts-hit',
-        type: 'circle',
-        source: 'resorts',
-        paint: { 'circle-radius': buildRadiusExpression(), 'circle-opacity': 0 },
-    });
     // White ring around the selected / list-hovered resort
     map.addLayer({
         id: 'resorts-highlight',
@@ -843,20 +835,25 @@ function refreshResortSource() {
     source.setData({ type: 'FeatureCollection', features });
 }
 
-// The displayed resort under a point of the map, if any. MapLibre reports every circle covering
-// the point, the last one drawn first, including resorts on the far side of the globe.
+// The displayed resort under a point of the map, if any, worked out from where the flakes are
+// rather than asked of MapLibre: its queryRenderedFeatures snaps a point off the globe to the
+// nearest horizon and finds the resorts there, hidden ones just beyond it included, finds no
+// circles in steep views with 3D relief, and lags the camera for symbols.
 function markerAt(point) {
-    const hits = map.queryRenderedFeatures([point.x, point.y], { layers: ['resorts-hit'] })
-        .map(f => markers[f.properties.idx])
-        .filter(m => m && !map.transform.isLocationOccluded({ lng: m.resort.longitude, lat: m.resort.latitude }));
-    return hits[Snow.pickFlake(point, hits.map(m => {
+    if (!map.getLayer('resorts') || map.getLayoutProperty('resorts', 'visibility') === 'none') return null;
+    const scale = zoomScaleAt(map.getZoom());
+    const height = map.getContainer().clientHeight, pitch = map.getPitch(), fov = map.getVerticalFieldOfView();
+    const flakes = markers.map(m => {
         const { x, y } = map.project([m.resort.longitude, m.resort.latitude]);
-        return { x, y, inches: m.inches };
-    }))] || null;
+        return { x, y, radius: m.baseRadius * scale * Snow.tiltScale(y, height, pitch, fov), inches: m.inches };
+    });
+    const near = markers.map((m, i) => i).filter(i => Snow.onFlake(point, flakes[i])
+        && !map.transform.isLocationOccluded({ lng: markers[i].resort.longitude, lat: markers[i].resort.latitude }));
+    return markers[near[Snow.pickFlake(point, near.map(i => flakes[i]))]] || null;
 }
 
 function installMapInteractions() {
-    // Not MapLibre's per-layer mouseenter / mouseleave: those count the far side of the globe too
+    // Not MapLibre's per-layer mouseenter / mouseleave: those find what markerAt must not
     let hovering = false;
     const setHover = (entry) => {
         map.getCanvas().style.cursor = entry ? 'pointer' : '';
@@ -1703,7 +1700,7 @@ function settleThenRestoreLayers() {
 // ---- Flyover tours (flyby.js) --------------------------------------------------------
 
 const FLYOVER_LAYERS = { mode: 'sat', threeD: true, trails: true }; // satellite, 3D relief, lift names
-const RESORT_BUBBLE_LAYERS = ['resorts', 'resorts-hit', 'resorts-highlight'];
+const RESORT_BUBBLE_LAYERS = ['resorts', 'resorts-highlight'];
 
 // Bubbles mean nothing at resort scale (and balloon when that close), so a flyover hides them
 function setResortBubblesVisible(visible) {
