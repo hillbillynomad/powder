@@ -70,18 +70,12 @@ describe('searchResorts', () => {
 });
 
 describe('filterInView', () => {
-  const { filterInView, angularDistance } = loadApp();
+  const { filterInView } = loadApp();
   const at = (name, latitude, longitude) => ({ name, latitude, longitude });
-  // Flat stand-in projection: 10px per degree around the centre
+  // Flat stand-in projection: 10px per degree around the centre, nothing hidden
   const view = (lat, lng, width = 400, height = 300) => ({
-    center: { lat, lng }, width, height,
+    width, height, hidden: () => false,
     project: ([x, y]) => ({ x: width / 2 + (x - lng) * 10, y: height / 2 - (y - lat) * 10 }),
-  });
-
-  it('measures great-circle distance in degrees', () => {
-    expect(angularDistance(0, 0, 0, 90)).toBeCloseTo(90, 6);
-    expect(angularDistance(40, -111, 40, -111)).toBeCloseTo(0, 4);
-    expect(angularDistance(90, 0, -90, 0)).toBeCloseTo(180, 6);
   });
 
   it('keeps resorts inside the map box and drops those outside it', () => {
@@ -90,10 +84,15 @@ describe('filterInView', () => {
     expect(filterInView(resorts, view(40, -109, 1000, 400)).map(r => r.name)).toEqual(['Alta', 'Vail']);
   });
 
-  it('drops resorts round the back of the globe even if they project on screen', () => {
-    const everywhere = { center: { lat: 37.5, lng: -119.5 }, width: 400, height: 300, project: () => ({ x: 10, y: 10 }) };
+  it('drops resorts hidden behind the globe even if they project on screen', () => {
+    const asked = [];
+    const everywhere = {
+      width: 400, height: 300, project: () => ({ x: 10, y: 10 }),
+      hidden: ([lng, lat]) => { asked.push([lng, lat]); return lng > 0; },
+    };
     const names = filterInView([at('Mammoth', 37.6, -119.0), at('Thredbo', -36.5, 148.3)], everywhere).map(r => r.name);
     expect(names).toEqual(['Mammoth']);
+    expect(asked).toEqual([[-119.0, 37.6], [148.3, -36.5]]); // [lng, lat], like project
   });
 });
 

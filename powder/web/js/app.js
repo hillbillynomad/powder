@@ -16,7 +16,6 @@ const GLOBE_FILL = 0.9; // fraction of the smaller viewport side the whole globe
 const FOCUS_ZOOM = 9;
 const SEARCH_LIMIT = 50;
 const TOP_LIMIT = 10;
-const HORIZON_DEG = 88; // on the globe, resorts further than this from the centre are round the back
 const TERRAIN_3D_MIN_ZOOM = 7; // 3D relief on a globe is only worth its cost once zoomed in
 const TERRAIN_EXAGGERATION = 1.4;
 const FEET_PER_METER = 3.28084;
@@ -1499,19 +1498,13 @@ function escapeHtml(text) {
     return String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// Great-circle distance in degrees
-function angularDistance(lat1, lng1, lat2, lng2) {
-    const rad = Math.PI / 180;
-    const cos = Math.sin(lat1 * rad) * Math.sin(lat2 * rad) +
-        Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos((lng2 - lng1) * rad);
-    return Math.acos(Math.min(1, Math.max(-1, cos))) / rad;
-}
-
-// Resorts on the visible side of the globe and inside the map's pixel box.
-// view: { project([lng, lat]) -> {x, y}, center: {lat, lng}, width, height }
+// Resorts inside the map's pixel box and not hidden behind the globe. A fixed distance from the
+// centre can't tell: zoomed out the camera sees about 75 degrees round, and tilted views project
+// resorts far beyond the horizon into the frame.
+// view: { project([lng, lat]) -> {x, y}, hidden([lng, lat]) -> boolean, width, height }
 function filterInView(resorts, view) {
     return resorts.filter(r => {
-        if (angularDistance(view.center.lat, view.center.lng, r.latitude, r.longitude) > HORIZON_DEG) return false;
+        if (view.hidden([r.longitude, r.latitude])) return false;
         const pt = view.project([r.longitude, r.latitude]);
         return !!pt && pt.x >= 0 && pt.y >= 0 && pt.x <= view.width && pt.y <= view.height;
     });
@@ -1527,7 +1520,7 @@ function updateInView(force = false) {
     const rect = map.getCanvas().getBoundingClientRect();
     const resorts = filterInView(resortData, {
         project: (lngLat) => map.project(lngLat),
-        center: map.getCenter(),
+        hidden: ([lng, lat]) => map.transform.isLocationOccluded({ lng, lat }),
         width: rect.width,
         height: rect.height,
     });
@@ -2224,7 +2217,7 @@ if (typeof module !== 'undefined' && module.exports) {
         buildLabelOverlayLayers, buildMapStyle, parseShareParams, buildShareUrl,
         nextPanelState, setPanelState, restorePanelState, searchResorts,
         showDetail, hideDetail, togglePanelCollapse, reopenPanel,
-        filterInView, angularDistance, escapeHtml, webcamsHtml, setListMode, onSearchInput, clearSearch, renderList,
+        filterInView, escapeHtml, webcamsHtml, setListMode, onSearchInput, clearSearch, renderList,
         getPanelState: () => panelState,
         getListMode: () => listMode,
         setResortData: (data) => { resortData = data; },

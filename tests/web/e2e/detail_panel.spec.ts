@@ -161,6 +161,33 @@ test.describe('In view list', () => {
     await expect(page.locator('.panel-mode[data-mode="top10"]')).toHaveClass(/active/);
   });
 
+  test('leaves out resorts hidden behind the globe', async ({ page }) => {
+    for (const view of [
+      { center: [-100, 30] }, // whole globe: Europe and South America lie beyond the horizon
+      { center: [-120, 45], zoom: 3.5, pitch: 50, bearing: 20 },
+      { center: [-111.6, 40.6], zoom: 9, pitch: 60 }, // Utah, tilted: Finland lines up behind it
+    ]) {
+      // The list against the flakes MapLibre drew whose spot is inside the map
+      const { listed, drawn } = await page.evaluate(async (v) => {
+        const map = window.__map;
+        map.jumpTo({ zoom: map.getMinZoom(), pitch: 0, bearing: 0, ...v });
+        await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
+        const { clientWidth: w, clientHeight: h } = map.getCanvas();
+        const inBox = (f: any) => {
+          const { x, y } = map.project(f.geometry.coordinates);
+          return x >= 0 && y >= 0 && x <= w && y <= h;
+        };
+        const names = map.queryRenderedFeatures({ layers: ['resorts'] }).filter(inBox).map((f: any) => f.properties.name);
+        return {
+          listed: [...document.querySelectorAll<HTMLElement>('#resort-list .resort-item')].map(e => e.dataset.name).sort(),
+          drawn: [...new Set(names)].sort(),
+        };
+      }, view);
+      expect(drawn.length, JSON.stringify(view)).toBeGreaterThan(0);
+      expect(listed, JSON.stringify(view)).toEqual(drawn);
+    }
+  });
+
   test('snowflake logo goes home: whole globe, In view, nothing selected', async ({ page }) => {
     await page.locator('#search-input').fill('chamonix');
     await page.locator('#search-input').press('Enter');
