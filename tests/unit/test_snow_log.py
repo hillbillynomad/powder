@@ -101,7 +101,7 @@ class TestLoggerMain:
         out = tmp_path / "log"
 
         assert daily_log.main(["--forecasts", str(src), "--out", str(out)]) == 0
-        lines = [json.loads(x) for x in (out / f"{now.date()}.jsonl").read_text().splitlines()]
+        lines = [json.loads(x) for x in (out / f"{daily_log.file_day(now)}.jsonl").read_text().splitlines()]
         assert [x["resort"] for x in lines] == ["Alta", "Elsewhere"]
         assert lines[0]["report"]["new_24h_in"] == 1.0
         assert lines[0]["report"]["slug"] == "utah/alta-ski-area"
@@ -136,7 +136,7 @@ class TestLoggerMain:
         now = datetime.now(UTC)
         src = tmp_path / "forecasts.json"
         src.write_text(json.dumps(export(now.isoformat(), [resort()])))
-        day = tmp_path / f"{now.date()}.jsonl"
+        day = tmp_path / f"{daily_log.file_day(now)}.jsonl"
         day.write_text("keep\n")
         assert daily_log.main(["--forecasts", str(src), "--out", str(tmp_path), "--no-reports"]) == 0
         assert day.read_text() == "keep\n"
@@ -145,12 +145,36 @@ class TestLoggerMain:
         src.write_text(json.dumps(export(old, [resort()])))
         assert daily_log.main(["--forecasts", str(src), "--out", str(tmp_path), "--no-reports"]) == 1
 
+    def test_names_by_mountain_date_and_renames_utc_names(self, tmp_path):
+        def write(name, issued):
+            (tmp_path / name).write_text(json.dumps({"resort": "Alta", "issued": issued}) + "\n")
 
-def log_line(issue: str, forecast: dict, report=None, past=None, temp=15):
-    """A log line issued on `issue` with {date: inches} forecasts."""
+        write("2026-11-25.jsonl", "2026-11-25T01:35:00Z")  # 6:35 pm on the 24th in Denver
+        write("2026-11-26.jsonl", "2026-11-26T01:10:00Z")
+        write("2026-11-29.jsonl", "2026-11-29T23:21:00Z")  # 4:21 pm on the 29th: already right
+        src = tmp_path / "forecasts.json"
+        src.write_text(json.dumps(export("2026-12-01T15:00:00Z", [resort()])))
+        assert daily_log.main(["--forecasts", str(src), "--out", str(tmp_path), "--no-reports", "--force"]) == 0
+        assert sorted(p.name for p in tmp_path.glob("*.jsonl")) == [
+            "2026-11-24.jsonl", "2026-11-25.jsonl", "2026-11-29.jsonl", "2026-12-01.jsonl"]
+        assert "2026-11-25T01:35" in (tmp_path / "2026-11-24.jsonl").read_text()
+
+    def test_warns_when_the_current_day_went_into_history(self, tmp_path, capsys):
+        # 6:35 pm on the 24th in Utah, but already the 25th in UTC: the export starts at the 25th
+        src = tmp_path / "forecasts.json"
+        src.write_text(json.dumps(export("2026-11-25T01:35:00Z", [resort(first="2026-11-25")])))
+        assert daily_log.main(["--forecasts", str(src), "--out", str(tmp_path), "--no-reports", "--force"]) == 0
+        assert "1 resorts have no forecast for their current day" in capsys.readouterr().out
+
+
+MORNING = "T12:00:00Z"  # 5 am in Utah, an hour before that day's report
+
+
+def log_line(issued: str, forecast: dict, report=None, past=None, temp=15):
+    """A Utah log line issued at `issued` (UTC) with {date: inches} forecast and past days."""
     cond = {"snow_temp_f": temp, "freezing_level_ft": [0, 0], "temp_f": [temp - 5, temp + 5]}
     line = {
-        "resort": "Alta", "today": issue,
+        "resort": "Alta", "timezone": "America/Denver", "issued": issued,
         "forecast": [{"date": d, "avg_in": v, "sources": {"ECMWF": v * 2}, **cond} for d, v in forecast.items()],
         "past": [{"date": d, "snow_in": v, **cond} for d, v in (past or {}).items()],
     }
@@ -159,30 +183,52 @@ def log_line(issue: str, forecast: dict, report=None, past=None, temp=15):
     return line
 
 
+BLEND = daily_score.ALIGN["blend"]
+REPORT_22 = {"report_date": "2026-11-22", "new_24h_in": 10.0}
+
+
 @pytest.mark.unit
 class TestScore:
-    def test_joins_report_to_forecast_by_lead(self):
+    def test_lead_from_issue_time(self):
         lines = [
-            log_line("2026-11-20", {"2026-11-20": 0, "2026-11-21": 8, "2026-11-22": 4}),
-            log_line("2026-11-21", {"2026-11-21": 6, "2026-11-22": 2}),
-            log_line("2026-11-22", {"2026-11-22": 0}, report={"report_date": "2026-11-22", "new_24h_in": 10.0},
-                     past={"2026-11-21": 7}),
+            log_line("2026-11-20" + MORNING, {"2026-11-20": 0, "2026-11-21": 8, "2026-11-22": 4}),
+            log_line("2026-11-21" + MORNING, {"2026-11-21": 6, "2026-11-22": 2}),
+            log_line("2026-11-22" + MORNING, {"2026-11-22": 0}, report=REPORT_22, past={"2026-11-21": 7}),
         ]
-        forecasts, reports = daily_score.index(lines)
+        logs, reports = daily_score.index(lines)
         assert reports == {("Alta", "2026-11-22"): 10.0}
-        rows = daily_score.pairs(forecasts, reports, [1, 2, 3], daily_score.ALIGN["blend"], 1.0)
-        # lead 1: issued the 21st, 0.75 x 6 + 0.25 x 2; lead 2: issued the 20th, 0.75 x 8 + 0.25 x 4
+        # Report at 6 am on the 22nd: issued 25 h before -> lead 1 (0.75 x 6 + 0.25 x 2), 49 h -> lead 2
+        # (0.75 x 8 + 0.25 x 4). The log issued 1 h before has the 21st only as past: no lead 0.
+        rows = daily_score.pairs(logs, reports, [0, 1, 2, 3], BLEND, 1.0)
         assert sorted(rows) == [(1, "cold", 5.0, 10.0), (2, "cold", 7.0, 10.0)]
-        prev = daily_score.pairs(forecasts, reports, [1], daily_score.ALIGN["prev"], 1.0)
+        prev = daily_score.pairs(logs, reports, [1], daily_score.ALIGN["prev"], 1.0)
         assert prev == [(1, "cold", 6.0, 10.0)]
-        src = daily_score.pairs(forecasts, reports, [1], daily_score.ALIGN["blend"], 1.0, key="ECMWF")
+        src = daily_score.pairs(logs, reports, [1], BLEND, 1.0, key="ECMWF")
         assert src == [(1, "cold", 10.0, 10.0)]
 
+    def test_late_export_counts_at_its_true_lead(self):
+        # 6:35 pm on the 20th in Utah, after midnight UTC: the export filed the 20th as past
+        late = log_line("2026-11-21T01:35:00Z", {"2026-11-21": 6, "2026-11-22": 2}, past={"2026-11-20": 9})
+        rep = log_line("2026-11-22" + MORNING, {}, report={"report_date": "2026-11-22", "new_24h_in": 10.0,
+                                                          "recent": {"2026-11-21": 4.0, "2026-11-22": 10.0}})
+        logs, reports = daily_score.index([late, rep])
+        # The 21st's report (11 h after the export) would need the 20th as a forecast: never from `past`
+        assert daily_score.pairs(logs, reports, [0, 1, 2], BLEND, 1.0) == [(1, "cold", 5.0, 10.0)]
+
+    def test_latest_log_in_the_lead_window(self):
+        lines = [
+            log_line("2026-11-20T14:00:00Z", {"2026-11-21": 1, "2026-11-22": 1}),  # 47 h before
+            log_line("2026-11-21" + MORNING, {"2026-11-21": 6, "2026-11-22": 2}),  # 25 h before
+            log_line("2026-11-22" + MORNING, {}, report=REPORT_22),
+        ]
+        logs, reports = daily_score.index(lines)
+        assert daily_score.pairs(logs, reports, [1, 2], BLEND, 1.0) == [(1, "cold", 5.0, 10.0)]
+
     def test_dry_days_drop_out(self):
-        lines = [log_line("2026-11-21", {"2026-11-21": 0.2, "2026-11-22": 0}),
-                 log_line("2026-11-22", {"2026-11-22": 0}, report={"report_date": "2026-11-22", "new_24h_in": 0.0})]
-        forecasts, reports = daily_score.index(lines)
-        assert daily_score.pairs(forecasts, reports, [1], daily_score.ALIGN["blend"], 1.0) == []
+        lines = [log_line("2026-11-21" + MORNING, {"2026-11-21": 0.2, "2026-11-22": 0}),
+                 log_line("2026-11-22" + MORNING, {}, report={"report_date": "2026-11-22", "new_24h_in": 0.0})]
+        logs, reports = daily_score.index(lines)
+        assert daily_score.pairs(logs, reports, [1], BLEND, 1.0) == []
 
     @pytest.mark.parametrize("temp,band", [(5, "cold"), (17.9, "cold"), (18, "mid"), (27, "mid"),
                                            (28, "warm"), (None, "unknown")])
@@ -190,36 +236,41 @@ class TestScore:
         assert daily_score.band_of(temp) == band
 
     def test_storm_temp_prefers_latest_log_and_weights_by_snow(self):
-        forecasts, _ = daily_score.index([
-            log_line("2026-11-20", {"2026-11-21": 5, "2026-11-22": 5}, temp=30),
-            log_line("2026-11-22", {"2026-11-22": 1}, past={"2026-11-21": 9}, temp=10),
+        logs, _ = daily_score.index([
+            log_line("2026-11-20" + MORNING, {"2026-11-21": 5, "2026-11-22": 5}, temp=30),
+            log_line("2026-11-22" + MORNING, {"2026-11-22": 1}, past={"2026-11-21": 9}, temp=10),
+            log_line("2026-11-24" + MORNING, {}, past={"2026-11-21": 1, "2026-11-22": 1}, temp=50),  # too late
         ])
-        assert daily_score.storm_temp(forecasts["Alta"], "2026-11-22", daily_score.ALIGN["blend"]) == 10
+        assert daily_score.storm_temp(logs["Alta"], "2026-11-22", BLEND) == 10
+
+    def test_reports_take_later_corrections_unless_as_posted(self):
+        lines = [
+            log_line("2026-11-23" + MORNING, {}, report={"report_date": "2026-11-23", "new_24h_in": 1.0,
+                                                         "recent": {"2026-11-22": 0.4, "2026-11-23": 1.0}}),
+            log_line("2026-11-22" + MORNING, {}, report={"report_date": "2026-11-22", "new_24h_in": 3.0,
+                                                         "recent": {"2026-11-21": 1.0, "2026-11-22": 3.0}}),
+        ]
+        assert daily_score.index(lines)[1] == {("Alta", "2026-11-21"): 1.0, ("Alta", "2026-11-22"): 0.4,
+                                               ("Alta", "2026-11-23"): 1.0}
+        assert daily_score.index(lines, as_posted=True)[1] == {("Alta", "2026-11-22"): 3.0,
+                                                               ("Alta", "2026-11-23"): 1.0}
 
     def test_empty_last24_falls_back_to_same_report_in_recent(self):
-        lines = [log_line("2026-11-22", {"2026-11-22": 0},
+        lines = [log_line("2026-11-22" + MORNING, {},
                           report={"report_date": "2026-11-21", "new_24h_in": None,
                                   "recent": {"2026-11-20": 1.0, "2026-11-21": 8.0}})]
-        assert daily_score.index(lines)[1] == {("Alta", "2026-11-21"): 8.0}
-
-    def test_backfill_from_recent(self):
-        lines = [log_line("2026-11-22", {"2026-11-22": 0},
-                          report={"report_date": "2026-11-22", "new_24h_in": 1.0,
-                                  "recent": {"2026-11-21": 4.0, "2026-11-22": 1.0}})]
-        assert daily_score.index(lines)[1] == {("Alta", "2026-11-22"): 1.0}
-        assert daily_score.index(lines, backfill=True)[1] == {("Alta", "2026-11-21"): 4.0,
-                                                              ("Alta", "2026-11-22"): 1.0}
+        assert daily_score.index(lines, as_posted=True)[1] == {("Alta", "2026-11-21"): 8.0}
 
     def test_main_runs_on_one_day(self, tmp_path, capsys):
-        (tmp_path / "2026-11-22.jsonl").write_text(json.dumps(log_line("2026-11-22", {"2026-11-22": 3})) + "\n")
+        line = log_line("2026-11-22" + MORNING, {"2026-11-22": 3})
+        (tmp_path / "2026-11-22.jsonl").write_text(json.dumps(line) + "\n")
         assert daily_score.main([str(tmp_path)]) == 0
         assert "needs more days" in capsys.readouterr().out
 
     def test_main_prints_tables(self, tmp_path, capsys):
         days = {
-            "2026-11-21": log_line("2026-11-21", {"2026-11-21": 6, "2026-11-22": 2}),
-            "2026-11-22": log_line("2026-11-22", {"2026-11-22": 0},
-                                   report={"report_date": "2026-11-22", "new_24h_in": 10.0}),
+            "2026-11-21": log_line("2026-11-21" + MORNING, {"2026-11-21": 6, "2026-11-22": 2}),
+            "2026-11-22": log_line("2026-11-22" + MORNING, {}, report=REPORT_22),
         }
         for d, line in days.items():
             (tmp_path / f"{d}.jsonl").write_text(json.dumps(line) + "\n")

@@ -43,7 +43,7 @@ poetry run python tools/calibrate/daily_log.py           # -> tools/calibrate/.c
 poetry run python tools/calibrate/daily_score.py         # scores whatever days that folder has
 
 git fetch origin snow-log                                # the CI log
-poetry run python tools/calibrate/daily_score.py --git origin/snow-log [--sources] [--align prev] [--min 2]
+poetry run python tools/calibrate/daily_score.py --git origin/snow-log [--sources] [--align prev] [--min 2] [--as-posted]
 ```
 
 - `daily_log.py` writes one line per resort: every `daily_forecasts[]` day with its lead (days
@@ -53,17 +53,28 @@ poetry run python tools/calibrate/daily_score.py --git origin/snow-log [--source
   post time, mid depth, open flag, the last 8 daily reports). The page is a Next.js app; the
   numbers come from its embedded data (centimetres, converted to inches). About 1 request a
   second; robots.txt allows everything (checked on each run). The forecasts are written even if
-  the scrape fails. A day's file is not overwritten without `--force`.
-- CI: the 17:30 UTC run of `.github/workflows/pages.yml` (or a manual run with `snow_log`
-  ticked) hands the deployed `forecasts.json` to the `snow-log` job, which commits
-  `log/<date>.jsonl` to the `snow-log` branch (created on first run). The job runs after the
-  deploy and is `continue-on-error`.
-- `daily_score.py` compares the report dated D (the 24 h to that morning) with 0.75 x forecast(D-1)
-  + 0.25 x forecast(D), both from the log made N days before D, for N = 1, 2, 3, 5, 7. It prints
-  median |error|, median and mean bias (forecast - reported) and the forecast/reported ratio by
-  lead, then by storm temperature: the snowfall-weighted `snow_temp_f` of the same days from the
-  latest log (cold < 18 F, mid 18-27 F, warm > 27 F). Only events where either side reaches 1"
-  count. `--backfill` adds days no run caught on the day, from later reports' `recent` lists.
+  the scrape fails. Files are named by the Mountain-time date of the export and a day's file is
+  not overwritten without `--force`, so running it after every export keeps the first of each
+  day. It warns when the export has no forecast for a resort's current day: `--export-json` splits
+  forecast from history on its own (UTC) date, so after midnight UTC the current North American
+  day is filed as history.
+- CI: every scheduled run of `.github/workflows/pages.yml` (or a manual run with `snow_log`
+  ticked) hands the deployed `forecasts.json` to the `snow-log` job, which commits the day's
+  `log/<date>.jsonl` to the `snow-log` branch (created on first run) unless that day is logged
+  already. One fixed run a day wasn't enough: in the first week the 17:30 UTC run's exports came
+  6-14 h late, and Nov 28, 2026 produced none. The job runs after the deploy and is
+  `continue-on-error`.
+- `daily_score.py` compares the report dated D (the 24 h to that morning, taken as 6 am local) with
+  0.75 x forecast(D-1) + 0.25 x forecast(D), for leads 1, 2, 3, 5, 7. Lead N is the latest log
+  issued N to N+1 days before that 6 am, from its `issued` time (so lead 1 was made before the 24 h
+  began), and both days must be forecast days of that log, never its history. It prints median
+  |error|, median and mean bias (forecast - reported) and the forecast/reported ratio by lead, then
+  by storm temperature: the snowfall-weighted `snow_temp_f` of the same days from the latest log
+  (cold < 18 F, mid 18-27 F, warm > 27 F). Only events where either side reaches 1" count.
+- A report is the latest value any page showed for its date: the `recent` list fills days no run
+  caught and carries resorts' corrections (7 of 204 reports changed later in the first week, in
+  both directions, e.g. Sun Peaks 3.2" -> 0.4", Whitefish 0" -> 5"). `--as-posted` scores only
+  the value as first posted.
 - Off season, a page keeps its last report (`report_date` months back); those never match a
   forecast, so they drop out on their own.
 

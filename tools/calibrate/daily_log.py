@@ -4,8 +4,11 @@
     poetry run python tools/calibrate/daily_log.py         # -> tools/calibrate/.cache/snow-log/<date>.jsonl
     poetry run python tools/calibrate/daily_log.py --out DIR [--forecasts PATH] [--no-reports] [--force]
 
-Writes one JSONL file per day, named by the UTC date of the export's `generated_at`, one line per
-resort. Read only by `daily_score.py`; nothing here feeds back into the forecasts.
+Writes one JSONL file per day, named by the Mountain-time date of the export's `generated_at`,
+one line per resort, and leaves an existing day alone: run it after every export and the first
+export of each day is the one kept, so a late or skipped run is covered by the next. Files named
+by an older rule (UTC date) are renamed to the date of their own `issued` when that name is free.
+Read only by `daily_score.py`; nothing here feeds back into the forecasts.
 
     resort, country, region, timezone
     issued      export's generated_at (UTC)
@@ -13,13 +16,16 @@ resort. Read only by `daily_score.py`; nothing here feeds back into the forecast
     forecast    every daily_forecasts[] entry: date, lead, avg_in, sources {model: in},
                 snow_temp_f, freezing_level_ft [min, max], temp_f [min, max]
     past        the last 3 historical_snowfall[] days (lead < 0, model snowfall `snow_in`, same
-                conditions): the model's own view of the days just gone, for storm temperature
+                conditions): the model's own view of the days just gone, for storm temperature.
+                The export splits the two on its own (UTC) date, so after midnight UTC a North
+                American resort's current day is here, not in `forecast`: the run warns about it.
     report      the 46 resorts in reported.SLUGS only: OnTheSnow skireport, inches
                 report_date    the date the resort's latest report is for (it stays put while a
                                resort stops reporting, e.g. off season)
                 updated_at     when the report was posted (UTC)
                 new_24h_in / new_48h_in / new_72h_in, depth_mid_in, open_flag (1 = open)
-                recent         {date: in} the resort's last 8 daily reports, to backfill missed days
+                recent         {date: in} the resort's last 8 daily reports (later corrections,
+                               and the days no run caught)
                 error          instead of the above when the page couldn't be read
 
 OnTheSnow pages are fetched about 1 per second with a descriptive User-Agent after checking
@@ -28,6 +34,7 @@ robots.txt; after 5 failures in a row the rest are skipped. The forecasts are al
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -48,6 +55,7 @@ OUT = HERE / ".cache" / "snow-log"
 SITE = "https://www.onthesnow.com"
 USER_AGENT = "Mozilla/5.0 (compatible; powder-snow-log/1.0; daily snow report logging)"
 PAST_DAYS = 3
+FILE_TZ = ZoneInfo("America/Denver")  # one day per file, in the middle of the reporting resorts
 MAX_FAILURES = 5
 CM_PER_IN = 2.54
 
@@ -57,6 +65,33 @@ def local_today(issued: datetime, tz_name: str) -> date:
         return issued.astimezone(ZoneInfo(tz_name or "UTC")).date()
     except Exception:
         return issued.astimezone(UTC).date()
+
+
+def file_day(issued: datetime) -> date:
+    return issued.astimezone(FILE_TZ).date()
+
+
+def parse_time(stamp: str) -> datetime:
+    t = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def rename_to_file_days(out: Path) -> None:
+    """Give every day's file the Mountain-time date of its own `issued`, where that name is free."""
+    for path in sorted(out.glob("*.jsonl")):
+        try:
+            with path.open(encoding="utf-8") as f:
+                issued = parse_time(json.loads(f.readline())["issued"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        want = out / f"{file_day(issued).isoformat()}.jsonl"
+        if want != path and not want.exists():
+            path.rename(want)
+            print(f"renamed {path.name} -> {want.name}")
+
+
+def warn(message: str) -> None:
+    print(("::warning::" if os.environ.get("GITHUB_ACTIONS") else "warning: ") + message)
 
 
 def _conditions(entry: dict) -> dict:
@@ -200,19 +235,23 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     data = json.loads(args.forecasts.read_text(encoding="utf-8"))
-    issued = datetime.fromisoformat(data["generated_at"].replace("Z", "+00:00"))
-    if issued.tzinfo is None:
-        issued = issued.replace(tzinfo=UTC)
+    issued = parse_time(data["generated_at"])
     age = datetime.now(UTC) - issued
     if age > timedelta(hours=24) and not args.force:
         print(f"{args.forecasts} was generated {age} ago; run `powder --export-json` first (or --force)")
         return 1
-    path = args.out / f"{issued.date().isoformat()}.jsonl"
+    if args.out.is_dir():
+        rename_to_file_days(args.out)
+    path = args.out / f"{file_day(issued).isoformat()}.jsonl"
     if path.exists() and not args.force:
         print(f"{path} already logged; --force to overwrite")
         return 0
 
     records = [resort_record(r, issued) for r in data["resorts"]]
+    no_today = [r["resort"] for r in records if r["forecast"] and r["forecast"][0]["lead"] > 0]
+    if no_today:
+        warn(f"{len(no_today)} resorts have no forecast for their current day (exported after midnight "
+             f"UTC, so it went into historical): {', '.join(no_today[:5])}{', ...' if len(no_today) > 5 else ''}")
     by_name = {r["resort"]: r for r in records}
     if not args.no_reports:
         reports = scrape_reports({n: s for n, s in SLUGS.items() if n in by_name})

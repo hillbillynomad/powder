@@ -2,12 +2,10 @@ name: Deploy Forecasts
 
 on:
   # Every 6 hours, ~5.5h after each GFS cycle (00/06/12/18Z) so the newest model run is
-  # fully published for the weather overlays
+  # fully published for the weather overlays. Scheduled runs also feed the daily snow log
+  # (snow-log job below), which keeps the first export of each Mountain-time day.
   schedule:
-    - cron: '30 5,11,23 * * *'
-    # The 17:30 run also writes the daily snow log (snow-log job below): by then North American
-    # resorts have posted their morning snow reports
-    - cron: '30 17 * * *'
+    - cron: '30 5,11,17,23 * * *'
   # Run on push to main
   push:
     branches: ["main"]
@@ -15,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       snow_log:
-        description: Also log this run's forecasts and resort snow reports to the snow-log branch
+        description: Also log this run's forecasts and resort snow reports to the snow-log branch (if today's Mountain-time day isn't logged yet)
         type: boolean
         default: false
 
@@ -63,13 +61,13 @@ jobs:
         run: python scripts/validate_export.py
 
       - name: Keep forecasts.json for the snow log
-        if: github.event.schedule == '30 17 * * *' || inputs.snow_log
+        if: github.event_name == 'schedule' || inputs.snow_log
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: forecasts
           path: powder/web/data/forecasts.json
-          retention-days: 3
+          retention-days: 1
 
       - name: Generate weather overlays
         # Optional layer (GFS temperature / snow frames): if NOAA's bucket is unreachable the
@@ -112,9 +110,11 @@ jobs:
   snow-log:
     # Daily forecast-verification log (tools/calibrate/daily_log.py): the forecast this run
     # exported plus OnTheSnow's resort-reported new snow, one JSONL per day on the snow-log
-    # branch. Runs after the deploy and never fails the workflow.
+    # branch. Every scheduled run tries; the logger keeps the first export of each Mountain-time
+    # day, because scheduled runs here start hours late or not at all. Runs after the deploy and
+    # never fails the workflow.
     needs: deploy
-    if: ${{ !cancelled() && (github.event.schedule == '30 17 * * *' || inputs.snow_log) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.snow_log) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -160,7 +160,8 @@ jobs:
             echo "Nothing new to log"
             exit 0
           fi
-          days=$(git diff --cached --name-only -- log | xargs -r -n1 basename | sed 's/\.jsonl$//' | tr '\n' ' ')
-          git -c user.name=github-actions -c user.email=github-actions@github.com \
-            commit -q -m "Snow log ${days% }"
+          days=$(git diff --cached --name-only --diff-filter=A -- log | xargs -r -n1 basename | sed 's/\.jsonl$//' | tr '\n' ' ')
+          msg="Snow log ${days% }"
+          [ -n "$days" ] || msg="Snow log: name files by Mountain-time date"
+          git -c user.name=github-actions -c user.email=github-actions@github.com commit -q -m "$msg"
           git push origin HEAD:refs/heads/snow-log
