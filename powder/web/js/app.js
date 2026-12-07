@@ -140,6 +140,7 @@ function isLayerVisible(id, prefs) {
 // read on first landing; the address bar is not kept in sync afterwards.
 
 const SHARE_SNOW_VALUES = ['forecast', 'historical', 'total'];
+const DEFAULT_SNOW_MODE = 'total'; // past 7 + next 7 days: a flake where snow fell lately or is coming
 const SHARE_DEFAULT_ZOOM = 4;
 // First view: whole globe visible (zoom = the fit-the-globe minimum), centred on California
 const DEFAULT_CENTER = [-119.5, 37.5];
@@ -213,7 +214,7 @@ function buildShareUrl(base, state) {
     params.set('trails', prefs.trails ? '1' : '0');
 
     const filters = state.filters || {};
-    if (filters.snow && filters.snow !== 'forecast') params.set('snow', filters.snow);
+    if (filters.snow && filters.snow !== DEFAULT_SNOW_MODE) params.set('snow', filters.snow);
     if (state.resort) params.set('resort', state.resort);
     if (state.resort && state.fly) params.set('fly', '1');
 
@@ -225,9 +226,9 @@ function getShareState() {
         const el = document.getElementById(id);
         return el ? el.value : '';
     };
-    // On a resort with a flyover, share the flyover rather than the current camera, and the
-    // user's own layer choices rather than the ones the flyover forces
-    const fly = !!(currentDetailResort && flyby && flyby.getState().hasTour);
+    // During a flyover, share the flyover rather than the current camera, and the user's own
+    // layer choices rather than the ones the flyover forces
+    const fly = !!(currentDetailResort && flyoverActive);
     const state = {
         camera: null,
         prefs: { ...(tourPrefsBackup || layerPrefs) },
@@ -627,7 +628,7 @@ function createTestHooks() {
         weather: () => (weather ? weather.getState() : null),
         weatherReady: () => (weather ? weather.ready.then(() => true) : Promise.resolve(false)),
         setWeatherFrame: (i) => weather && weather.setFrame(i),
-        flyby: () => (flyby ? flyby.getState() : null),
+        flyby: () => (flyby ? { ...flyby.getState(), active: flyoverActive } : null),
         flybyTime: () => (flyby ? flyby.getTime() : 0),
         flybyDuration: () => (flyby ? flyby.getDuration() : 0),
     };
@@ -869,13 +870,17 @@ function installMapInteractions() {
         const entry = markerAt(e.point);
         if (entry) {
             if (isTouchDevice) hideHoverPopup();
+            // Open its details where it is (the camera stays put) with its flyover ready on the bar
             toggleDetail(entry.resort);
-            if (currentDetailResort === entry.resort) startTourIfAny(entry.resort).then(started => { if (!started) restoreLayersAfterMove(); });
+            if (currentDetailResort === entry.resort) {
+                leaveFlyover();
+                prepareTour(entry.resort);
+            }
         } else {
-            // While a flyover is up, a click on the map is someone looking around (zooming,
-            // glancing): the gesture already paused the flight, so keep the resort and the
-            // timeline bar there to resume from. It closes with the back button or a new search.
-            if (!(flyby && flyby.getState().hasTour)) hideDetail();
+            // While flying, a click on the map is someone looking around (zooming, glancing): the
+            // gesture already paused the flight, so keep the resort and the timeline bar there to
+            // resume from. It closes with ✕, the back button or a new search.
+            if (!flyoverActive) hideDetail();
             if (weather) weather.showReadout(e.lngLat);
         }
     });
@@ -899,13 +904,19 @@ function getForecastInches(resort) {
     return Snow && days.length ? Snow.totalInches(nearForecast(resort)) : resort.total_snowfall_inches || 0;
 }
 
+// Snow that fell over the 7 days before the resort's today (the export carries 14)
+function getRecentInches(resort) {
+    if (!Snow) return resort.total_historical_inches || 0;
+    return Snow.recentInches(resort, Snow.todayIsoIn(resort.timezone));
+}
+
 // Get snowfall value based on current filter selection
 function getSnowfallForFilter(resort) {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
         case 'forecast': return getForecastInches(resort);
-        case 'historical': return resort.total_historical_inches || 0;
-        case 'total': return getForecastInches(resort) + (resort.total_historical_inches || 0);
+        case 'historical': return getRecentInches(resort);
+        case 'total': return Math.round((getForecastInches(resort) + getRecentInches(resort)) * 10) / 10;
         default: return getForecastInches(resort);
     }
 }
@@ -914,10 +925,10 @@ function getSnowfallForFilter(resort) {
 function getFilterLabel() {
     const filter = document.getElementById('snow-filter').value;
     switch (filter) {
-        case 'forecast': return '7-day';
-        case 'historical': return 'Recent (14 days)';
-        case 'total': return 'Total';
-        default: return '7-day';
+        case 'forecast': return 'Next 7 days';
+        case 'historical': return 'Past 7 days';
+        case 'total': return 'Past + next 7 days';
+        default: return 'Next 7 days';
     }
 }
 
@@ -1367,7 +1378,7 @@ function buildDetailContent(resort) {
     const passDisplay = resort.pass_type || 'Independent';
     const filter = document.getElementById('snow-filter').value;
     const displaySnowfall = getSnowfallForFilter(resort);
-    const displayLabel = getFilterLabel() + ' Snowfall';
+    const displayLabel = getFilterLabel();
     const region = resort.region || resort.state || '';
     const countryName = getCountryName(resort.country);
     const lifts = resort.lift_count ? `${resort.lift_count} lifts` : '';
@@ -1389,6 +1400,7 @@ function buildDetailContent(resort) {
         const header = (text) => `<tr class="section-header"><td colspan="${3 + numSourceCols}">${text}</td></tr>`;
         let section = null;
         for (const day of sortedForecasts) {
+            if (filter === 'total' && first && day.date < first) continue; // listed with the past days
             const outlook = day.date > last;
             const name = outlook ? 'Longer outlook (low confidence)' : day.date < first ? 'Earlier' : 'Next 7 days';
             if (sortedForecasts.length > near.length && section !== name) {
@@ -1403,14 +1415,22 @@ function buildDetailContent(resort) {
         }
     }
 
+    // Past days, newest first: the 7 that count, then the rest of the export's 14 set apart and dimmed
     let historicalRows = '';
-    if ((filter === 'historical' || filter === 'total') && resort.historical_snowfall) {
-        if (filter === 'total') {
-            historicalRows = `<tr class="section-header"><td colspan="${3 + numSourceCols}">Recent Snowfall (Past 14 Days)</td></tr>`;
-        }
-        const sortedHistorical = [...resort.historical_snowfall].sort((a, b) => b.date.localeCompare(a.date));
-        for (const day of sortedHistorical) {
-            historicalRows += `<tr class="historical"><td class="date">${formatDate(day.date)}</td><td class="avg">${day.snowfall_inches}"</td>${qualityCellHtml(day)}<td class="source" colspan="${numSourceCols}">Archive</td></tr>`;
+    if ((filter === 'historical' || filter === 'total') && Snow) {
+        const today = Snow.todayIsoIn(resort.timezone);
+        const past = Snow.pastDays(resort, today);
+        const from = Snow.addDays(today, -Snow.NEAR_DAYS);
+        const headed = filter === 'total' || past.some(d => d.date < from);
+        let section = null;
+        for (const day of past) {
+            const earlier = day.date < from;
+            const name = earlier ? 'Earlier (not counted)' : `Past ${Snow.NEAR_DAYS} days`;
+            if (headed && section !== name) {
+                historicalRows += `<tr class="section-header"><td colspan="${3 + numSourceCols}">${name}</td></tr>`;
+                section = name;
+            }
+            historicalRows += `<tr class="historical${earlier ? ' outlook' : ''}"><td class="date">${formatDate(day.date)}</td><td class="avg">${day.inches}"</td>${qualityCellHtml(day)}<td class="source" colspan="${numSourceCols}">Archive</td></tr>`;
         }
     }
 
@@ -1427,11 +1447,12 @@ function buildDetailContent(resort) {
             <h2>${resort.name}</h2>
             <div class="detail-meta">
                 <span>${region}${region ? ', ' : ''}${countryName}</span>
-                <span>${elevationText}</span>
                 ${lifts ? `<span>${lifts}</span>` : ''}
                 <span>${passDisplay}</span>
+                <span>${elevationText}</span>
             </div>
         </div>
+        ${webcamsHtml(resort)}
         <div class="detail-total">
             <div class="value">${displaySnowfall.toFixed(1)}"</div>
             <div class="label">${displayLabel}</div>
@@ -1444,7 +1465,6 @@ function buildDetailContent(resort) {
             <thead><tr><th>Date</th><th>Snow</th><th title="Snow quality, from the temperature and freezing level on the mountain">Type</th>${sourceHeaders}</tr></thead>
             <tbody>${forecastRows}${historicalRows}</tbody>
         </table>
-        ${webcamsHtml(resort)}
     `;
 }
 
@@ -1552,7 +1572,7 @@ function syncModeButtons() {
 }
 
 function buildListSummary(count) {
-    const sortNote = `<span>${escapeHtml(getFilterLabel())} snow</span>`;
+    const sortNote = `<span>${escapeHtml(getFilterLabel())}</span>`;
     if (listMode === 'search') {
         const q = escapeHtml(searchQuery);
         const text = count
@@ -1654,16 +1674,24 @@ function toggleDetail(resort) {
     showDetail(resort);
 }
 
-// Open a resort's details and fly there: into its flyover tour when it has one
-async function selectResort(resort) {
+// Open a resort's details and fly there on the user's own map. Its flyover, if it has one, waits
+// on the bar for Play; `fly` (a link shared from a flyover) starts it straight away.
+async function selectResort(resort, { fly = false } = {}) {
     showDetail(resort);
-    if (await startTourIfAny(resort)) return;
-    if (map && currentDetailResort === resort) {
+    leaveFlyover();
+    const flyThere = () => {
+        if (!map || currentDetailResort !== resort) return;
         // Coming from a flyover the camera is tilted, banked and turned: level it on the way
         const level = tourPrefsBackup ? { pitch: 0, bearing: 0 } : {};
         map.flyTo({ center: [resort.longitude, resort.latitude], zoom: Math.max(map.getZoom(), FOCUS_ZOOM), roll: 0, ...level, essential: true });
+        restoreLayersAfterMove();
+    };
+    if (!fly) flyThere();
+    const tour = await prepareTour(resort);
+    if (fly) {
+        if (tour) startFlyover();
+        else flyThere();
     }
-    restoreLayersAfterMove();
 }
 
 // After leaving a flyover for somewhere without one: the user's layers (usually 2D) come back once
@@ -1678,10 +1706,12 @@ function restoreLayersAfterMove() {
 // ended the ground may be near sea level, and switching 3D relief off snaps the view down by that
 // difference. Bring the held height down first, then the switch changes nothing.
 function settleThenRestoreLayers() {
+    if (flyoverActive) return; // Play was pressed on the way: the flyover keeps its layers
     const from = map.getCameraTargetElevation ? map.getCameraTargetElevation() : 0;
     if (!map.getTerrain() || from < 50) { restoreUserLayers(); return; }
     const t0 = performance.now(), ms = 700;
     const step = (now) => {
+        if (flyoverActive) return;
         const u = Math.min(1, (now - t0) / ms), e = u * u * (3 - 2 * u);
         map.jumpTo({ elevation: from * (1 - e) });
         if (u < 1) requestAnimationFrame(step);
@@ -1744,35 +1774,53 @@ function clearTourMarkers() {
     if (src) src.setData({ type: 'FeatureCollection', features: [] });
 }
 
-async function startTourIfAny(resort) {
-    if (!flyby || !mapReady) return false;
-    // Leaving one flyover for another: stop the old flight but keep the flyover layers (satellite,
-    // 3D relief, lift names). Restoring the user's layers here and forcing them back a moment
-    // later switched 3D terrain off and on again, which re-heights the camera: a visible jump.
+// A resort with a tour gets the flyover bar, ready to play. Nothing moves and the map keeps the
+// user's own layers until Play: only then (enterFlyover) do satellite, 3D relief, lift names,
+// the tour's landmarks and the fresh snow come on and the resort bubbles go.
+let flyoverActive = false; // flying, or paused part-way: the flyover's own layers are on
+let readyTour = null; // the open resort's tour, loaded and waiting on the bar
+
+// Drop the tour on the bar, stopping any flight and its paint. The user's layers come back once
+// the camera has arrived somewhere (restoreLayersAfterMove), not mid-air, where switching 3D
+// relief off under a high camera re-heights the view.
+function leaveFlyover() {
+    if (flyby) flyby.stop({ level: false });
+    flyoverActive = false;
+    readyTour = null;
+    clearTourMarkers();
+    clearFreshSnow();
+}
+
+async function prepareTour(resort) {
+    if (!flyby || !mapReady) return null;
+    const tour = await flyby.getTour(resort.name);
+    if (!tour || currentDetailResort !== resort) return null; // none, or the user moved on
+    readyTour = tour;
+    flyby.start(tour, { autoplay: false });
+    return tour;
+}
+
+function enterFlyover() {
+    const resort = currentDetailResort;
+    if (flyoverActive || !flyby || !readyTour || !resort) return;
+    flyoverActive = true;
     clearTimeout(layerRestoreTimer); // a deferred restore (after a search) is superseded
     layerRestoreTimer = 0;
-    const switching = flyby.getState().hasTour && flyby.getState().resort !== resort.name;
-    if (switching) {
-        flyby.stop({ level: false });
-        clearTourMarkers();
-        clearFreshSnow();
-    }
-    const tour = await flyby.getTour(resort.name);
-    if (!tour || currentDetailResort !== resort) {
-        // No tour at the new place after all: the caller flies there, then gives the user's layers
-        // back (restoreLayersAfterMove), so 3D relief is not dropped under a high camera mid-air
-        return false; // none, or the user moved on
-    }
     if (!tourPrefsBackup) tourPrefsBackup = { ...layerPrefs };
     layerPrefs = { ...layerPrefs, ...FLYOVER_LAYERS };
     applyLayerPrefs({ save: false });
     syncMenuInputs();
     setResortBubblesVisible(false);
-    setTourMarkers(tour.markers);
-    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    flyby.start(tour, { autoplay: !reduceMotion });
+    setTourMarkers(readyTour.markers);
     showFreshSnow(resort);
-    return true;
+    syncFlybyButton(flyby.getState());
+}
+
+// ▶ on the bar: the first time flies in from wherever the map is, later it resumes
+function startFlyover() {
+    if (!flyby || !flyby.getState().hasTour) return;
+    enterFlyover();
+    flyby.play();
 }
 
 // ---- Fresh snow + flight HUD during a flyover ----------------------------------------
@@ -1896,13 +1944,15 @@ function updateFlybyHud(force = false) {
 }
 
 // Stop flying and give the user back their own layer settings. With deferLayers the flight stops
-// now but the layers stay for a grace period, so a flyover that starts next (a search pick) reuses
-// them instead of switching 3D relief off and on again, which re-heights the camera.
+// now but the layers stay for a grace period, so the next pick (a search) can fly there first and
+// drop 3D relief on arrival (restoreLayersAfterMove) instead of under a high camera mid-air.
 const LAYER_RESTORE_GRACE_MS = 8000;
 let layerRestoreTimer = 0;
 
 function endTour({ deferLayers = false } = {}) {
     if (flyby) flyby.stop();
+    flyoverActive = false;
+    readyTour = null;
     clearTourMarkers();
     clearFreshSnow();
     clearTimeout(layerRestoreTimer);
@@ -1926,6 +1976,7 @@ function exitFlyover() {
 function restoreUserLayers() {
     clearTimeout(layerRestoreTimer);
     layerRestoreTimer = 0;
+    if (flyoverActive) return; // a flyover started meanwhile and keeps its own layers
     setResortBubblesVisible(true);
     if (tourPrefsBackup) {
         layerPrefs = tourPrefsBackup;
@@ -1935,10 +1986,13 @@ function restoreUserLayers() {
     }
 }
 
+// Before the first Play the bar is "ready": just ▶, the tour's length and ✕. The timeline,
+// jumps and fresh-snow switch come with the flyover itself.
 function syncFlybyButton(state) {
     const bar = document.getElementById('flyby-bar');
     if (!bar) return;
     bar.hidden = !state.hasTour;
+    bar.classList.toggle('ready', state.hasTour && !flyoverActive);
     const button = document.getElementById('flyby-toggle');
     button.classList.toggle('playing', state.playing);
     button.textContent = state.playing ? '❚❚' : '▶';
@@ -1946,7 +2000,9 @@ function syncFlybyButton(state) {
     const slider = document.getElementById('flyby-slider');
     const duration = flyby ? flyby.getDuration() : 0;
     slider.max = String(Math.round(duration * 10));
-    if (state.hasTour) startFlybyClock();
+    cancelAnimationFrame(flybyClockFrame);
+    if (state.hasTour && flyoverActive) startFlybyClock();
+    else if (state.hasTour) updateFlybyClock();
 }
 
 // Keep the slider and time readout moving with the camera while a tour is up
@@ -1968,8 +2024,10 @@ function updateFlybyClock() {
     const time = flyby.getTime(), duration = flyby.getDuration();
     if (!flybyScrubbing) slider.value = String(Math.round(time * 10));
     const shown = flybyScrubbing ? Number(slider.value) / 10 : time;
-    document.getElementById('flyby-time').textContent =
-        `${window.PowderFlyby.formatClock(shown)} / ${window.PowderFlyby.formatClock(duration)}`;
+    const clock = window.PowderFlyby.formatClock;
+    document.getElementById('flyby-time').textContent = flyoverActive
+        ? `${clock(shown)} / ${clock(duration)}`
+        : `Flyover · ${clock(duration)}`;
 }
 
 function wireFlybyBar() {
@@ -1979,21 +2037,24 @@ function wireFlybyBar() {
     slider.addEventListener('pointerup', release);
     slider.addEventListener('change', release);
     slider.addEventListener('blur', release);
-    slider.addEventListener('input', () => {
+    // Jumping along the timeline puts the camera into the flight, so the flyover's layers come first
+    const seek = (seconds) => {
         if (!flyby) return;
-        flyby.seek(Number(slider.value) / 10);
+        enterFlyover();
+        flyby.seek(seconds);
         updateFlybyClock();
-    });
-    document.getElementById('flyby-restart').addEventListener('click', () => { if (flyby) { flyby.seek(0); updateFlybyClock(); } });
+    };
+    slider.addEventListener('input', () => seek(Number(slider.value) / 10));
+    document.getElementById('flyby-restart').addEventListener('click', () => seek(0));
     document.getElementById('flyby-snow').addEventListener('click', toggleFreshSnow);
     document.getElementById('flyby-exit').addEventListener('click', exitFlyover);
-    document.getElementById('flyby-end').addEventListener('click', () => { if (flyby) { flyby.seek(flyby.getDuration() - 6); updateFlybyClock(); } });
+    document.getElementById('flyby-end').addEventListener('click', () => { if (flyby) seek(flyby.getDuration() - 6); });
 }
 
 function toggleFlyby() {
     if (!flyby) return;
     if (flyby.getState().playing) flyby.pause();
-    else flyby.play();
+    else startFlyover();
 }
 
 // Lowercase and strip accents so "val d'isere" finds "Val d'Isère"
@@ -2187,7 +2248,7 @@ function applyShareFilters(filters) {
 function applySharedSelection(shared) {
     const resort = shared.resort ? resortData.find(r => r.name === shared.resort) : null;
     if (resort && shared.fly) {
-        selectResort(resort); // flies in and starts its flyover (or just flies there if none)
+        selectResort(resort, { fly: true }); // shared from a flyover: starts it (or just flies there if none)
         return;
     }
     if (!shared.camera && map && mapReady) {
@@ -2195,7 +2256,10 @@ function applySharedSelection(shared) {
             map.jumpTo({ center: [resort.longitude, resort.latitude], zoom: FOCUS_ZOOM });
         }
     }
-    if (resort) showDetail(resort);
+    if (resort) {
+        showDetail(resort);
+        prepareTour(resort); // its flyover waits on the bar
+    }
 }
 
 // Tile/asset cache: repeat visits and panning back over seen areas skip the network

@@ -125,7 +125,7 @@
     function createController(map, maplibre, { exaggeration = 1, onChange = () => {} } = {}) {
         let index = null; // Promise<{ slugs: Set<slug>, versions: {slug: hash} }>
         const tours = new Map(); // slug -> Promise<tour|null>
-        const state = { tour: null, playing: false, clock: 0, startedAt: 0, frame: 0, glideFrame: 0, flying: false, approachId: 0, approachOff: null };
+        const state = { tour: null, played: false, playing: false, clock: 0, startedAt: 0, frame: 0, glideFrame: 0, flying: false, approachId: 0, approachOff: null };
 
         function loadIndex() {
             if (!index) {
@@ -265,8 +265,10 @@
             return ms * Math.min(4, Math.max(1, halvings / 1.2));
         }
 
-        function play({ approachMs = RESUME_MS } = {}) {
+        // The first play of a tour flies in from wherever the map is; later ones resume
+        function play({ approachMs = state.played ? RESUME_MS : APPROACH_MS } = {}) {
             if (!state.tour || state.playing) return;
+            state.played = true;
             state.playing = true;
             state.flying = true;
             holdCamera(true);
@@ -338,7 +340,8 @@
             stop({ level: false }); // the approach's flyTo levels the wings itself
             state.tour = tour;
             state.clock = 0;
-            if (autoplay) play({ approachMs: APPROACH_MS });
+            state.played = false;
+            if (autoplay) play();
             else onChange(getState());
         }
 
@@ -376,6 +379,7 @@
             if (!state.tour) return;
             const total = tourDuration(state.tour);
             state.clock = Math.max(0, Math.min(total - 0.05, seconds));
+            state.played = true; // the camera is on the path now: Play resumes from here
             const wasPlaying = state.playing;
             if (state.flying) { // still on the way in: drop the approach
                 state.flying = false;

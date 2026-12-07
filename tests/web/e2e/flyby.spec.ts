@@ -47,20 +47,88 @@ async function watchCameraCuts(page: Page, { forceRoll = false } = {}) {
   }, forceRoll);
 }
 
+// Search for a resort: its flyover waits on the bar, ready to play
+async function openResort(page: Page, query: string) {
+  await page.locator('#search-input').fill(query);
+  await page.locator('#search-input').press('Enter');
+  await page.waitForFunction(() => window.__powder.flyby()?.hasTour, undefined, { timeout: 20000 });
+}
+
+// ...and press Play
+async function openAndPlay(page: Page, query: string) {
+  await openResort(page, query);
+  await page.locator('#flyby-toggle').click();
+  await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+}
+
 test.describe('Resort flyover', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await waitForMarkers(page);
   });
 
-  test('selecting a resort with a tour flies it in satellite + 3D with lift names', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
+  test('opening a resort flies there on the usual map with its flyover ready, and nothing more', async ({ page }) => {
+    await openResort(page, 'snowbird');
+    const bar = page.locator('#flyby-bar');
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveClass(/ready/);
+    await expect(page.locator('#flyby-toggle')).toHaveAttribute('aria-label', 'Fly over');
+    await expect(page.locator('#flyby-time')).toHaveText(/^Flyover · \d+:\d\d$/);
+    for (const id of ['#flyby-restart', '#flyby-slider', '#flyby-end', '#flyby-snow']) await expect(page.locator(id)).toBeHidden();
 
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    // the camera goes to the resort like any search pick, then stays: no tour, no 3D, no paint
+    await page.waitForFunction(() => !window.__map.isMoving(), undefined, { timeout: 20000 });
+    const view = await page.evaluate(() => ({ c: window.__map.getCenter(), z: window.__map.getZoom(), p: window.__map.getPitch() }));
+    expect(Math.abs(view.c.lng - -111.6538)).toBeLessThan(0.05);
+    expect(Math.abs(view.c.lat - 40.583)).toBeLessThan(0.05);
+    expect(view.p).toBe(0);
+    await page.waitForTimeout(1500);
+    const after = await page.evaluate(() => ({ c: window.__map.getCenter(), state: window.__powder.flyby() }));
+    expect(after.c).toEqual(view.c);
+    expect(after.state).toMatchObject({ hasTour: true, playing: false, active: false, resort: 'Snowbird' });
+    expect(await page.evaluate(() => window.__powder.hasTerrain())).toBe(false);
+    expect(await page.evaluate(() => window.__powder.layerVisibility('resorts'))).not.toBe('none'); // unset = shown
+    expect(await page.evaluate(() => !!window.__map.getLayer('fresh-snow'))).toBe(false);
+    await expect(page.locator('#flyby-hud')).toBeHidden();
+  });
+
+  test('clicking a resort on the map opens it where it is, with its flyover ready', async ({ page }) => {
+    const spot = await page.evaluate(async () => {
+      const map = window.__map;
+      map.jumpTo({ center: [-111.62, 40.6], zoom: 10, pitch: 0, bearing: 0 });
+      await new Promise(r => { map.once('idle', r); setTimeout(r, 15000); });
+      const rect = map.getCanvas().getBoundingClientRect();
+      const { x, y } = map.project([-111.6538, 40.583]);
+      const pick = window.__powder.resortAt(x, y);
+      const at = pick && map.project([pick.lng, pick.lat]);
+      return at && { name: pick!.name, x: rect.left + at.x, y: rect.top + at.y };
+    });
+    expect(spot).not.toBeNull();
+    const before = await page.evaluate(() => ({ c: window.__map.getCenter(), z: window.__map.getZoom() }));
+    await page.mouse.click(spot!.x, spot!.y);
+    await expect(page.locator('.detail-header h2')).toHaveText(spot!.name);
+    await page.waitForFunction(() => window.__powder.flyby()?.hasTour, undefined, { timeout: 20000 });
+    await expect(page.locator('#flyby-bar')).toHaveClass(/ready/);
+    await page.waitForTimeout(1000);
+    expect(await page.evaluate(() => window.__powder.flyby()!.playing)).toBe(false);
+    expect(await page.evaluate(() => ({ c: window.__map.getCenter(), z: window.__map.getZoom() }))).toEqual(before);
+  });
+
+  test('the close button is big enough to hit on a phone', async ({ page }) => {
+    await openResort(page, 'snowbird');
+    const box = (await page.locator('#flyby-exit').boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await expect(page.locator('#flyby-exit')).toHaveAttribute('aria-label', 'Close resort');
+  });
+
+  test('Play flies the tour in satellite + 3D with lift names', async ({ page }) => {
+    await openAndPlay(page, 'snowbird');
     const toggle = page.locator('#flyby-toggle');
     await expect(toggle).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-label', 'Pause flyover');
+    await expect(page.locator('#flyby-bar')).not.toHaveClass(/ready/);
+    expect(await page.evaluate(() => window.__powder.layerVisibility('resorts'))).toBe('none');
     expect(await page.evaluate(() => window.__powder.layerVisibility('base-sat'))).toBe('visible');
     expect(await page.evaluate(() => window.__powder.layerVisibility('trails-lift-labels'))).toBe('visible');
     await page.waitForFunction(() => window.__powder.hasTerrain(), undefined, { timeout: 20000 });
@@ -84,18 +152,21 @@ test.describe('Resort flyover', () => {
   });
 
   test('the timeline shows progress and lets you jump around the flight', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await openAndPlay(page, 'snowbird');
     await expect(page.locator('#flyby-bar')).toBeVisible();
     await expect(page.locator('#flyby-time')).toHaveText(/^\d+:\d\d \/ \d+:\d\d$/);
 
-    // Jump to the end, then back to the start, with the buttons
-    await page.locator('#flyby-end').click();
-    const nearEnd = await page.evaluate(() => ({ t: window.__powder.flybyTime(), d: window.__powder.flybyDuration() }));
+    // Jump to the end, then back to the start, with the buttons. Read the clock in the same task as
+    // the click: under software WebGL the next round trip can take seconds of flight, enough to loop.
+    const jump = (id: string) => page.evaluate((id) => {
+      document.getElementById(id)!.click();
+      return { t: window.__powder.flybyTime(), d: window.__powder.flybyDuration() };
+    }, id);
+    await expect(page.locator('#flyby-end')).toBeVisible();
+    const nearEnd = await jump('flyby-end');
     expect(nearEnd.t).toBeGreaterThan(nearEnd.d - 10);
-    await page.locator('#flyby-restart').click();
-    expect(await page.evaluate(() => window.__powder.flybyTime())).toBeLessThan(8);
+    await expect(page.locator('#flyby-restart')).toBeVisible();
+    expect((await jump('flyby-restart')).t).toBeLessThan(1);
 
     // Dragging the scrubber moves the flight there
     const target = await page.evaluate(() => Math.round(window.__powder.flybyDuration() * 10 * 0.5));
@@ -106,9 +177,7 @@ test.describe('Resort flyover', () => {
   });
 
   test('touching the map hands control back to the user', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await openAndPlay(page, 'snowbird');
 
     // A press on the map surface (no click: that could land on the resort bubble and close it;
     // no wheel: mobile WebKit has none)
@@ -117,9 +186,7 @@ test.describe('Resort flyover', () => {
   });
 
   test('a flyover shows the flight HUD and cleans up its fresh-snow layer on close', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await openAndPlay(page, 'snowbird');
     await expect(page.locator('#flyby-hud')).toBeVisible();
     await expect(page.locator('#flyby-hud')).toContainText('Altitude');
     // the tint only appears after fresh snow; its button and layer come and go together
@@ -131,14 +198,18 @@ test.describe('Resort flyover', () => {
     expect(await page.evaluate(() => !!window.__map.getLayer('fresh-snow') || !!window.__map.getSource('fresh-snow-dem'))).toBe(false);
   });
 
-  test('the exit button ends the flyover and returns to In view from where the camera is', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+  test('the close button ends the flyover and returns to In view from where the camera is', async ({ page }) => {
+    await openAndPlay(page, 'snowbird');
     await page.locator('#flyby-slider').fill(String(Math.round((await page.evaluate(() => window.__powder.flybyDuration())) * 4)));
-    const before = await page.evaluate(() => { const c = window.__map.getCenter(); return { lng: c.lng, lat: c.lat, z: window.__map.getZoom() }; });
-
-    await page.locator('#flyby-exit').click();
+    // Where the camera is the moment ✕ is pressed (in one task: a separate round trip lets the
+    // flight carry on for seconds under software WebGL)
+    await expect(page.locator('#flyby-exit')).toBeVisible();
+    const before = await page.evaluate(() => {
+      const c = window.__map.getCenter();
+      const view = { lng: c.lng, lat: c.lat, z: window.__map.getZoom() };
+      document.getElementById('flyby-exit')!.click();
+      return view;
+    });
 
     await expect(page.locator('#flyby-bar')).toBeHidden();
     await expect(page.locator('#flyby-hud')).toBeHidden();
@@ -154,9 +225,7 @@ test.describe('Resort flyover', () => {
   });
 
   test('clicking or zooming the map pauses the flyover but keeps the timeline to resume from', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await openAndPlay(page, 'snowbird');
     await page.locator('#flyby-slider').fill(String(Math.round((await page.evaluate(() => window.__powder.flybyDuration())) * 4)));
 
     const box = (await page.locator('#map .maplibregl-canvas-container').boundingBox())!;
@@ -178,31 +247,30 @@ test.describe('Resort flyover', () => {
     expect(await page.evaluate(() => window.__powder.flybyTime())).toBeGreaterThan(pausedAt - 1);
   });
 
-  test('flying from one flyover into another never cuts or teleports the camera', async ({ page }) => {
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+  test('going from a flyover to another resort and playing that one never cuts or teleports the camera', async ({ page }) => {
+    await openAndPlay(page, 'snowbird');
     await page.waitForTimeout(1500);
 
     // Leaving a flyover while the camera is banked is what used to start the approach early
     await watchCameraCuts(page, { forceRoll: true });
 
-    await page.locator('#search-input').fill('park city mountain');
-    await page.locator('#search-input').press('Enter');
+    await openResort(page, 'park city mountain');
     await page.waitForFunction(() => window.__powder.flyby()?.resort === 'Park City Mountain', undefined, { timeout: 20000 });
     await page.waitForTimeout(9000);
+    // the new resort waits for Play, back on the user's own 2D map once the camera got there
+    expect(await page.evaluate(() => window.__powder.flyby())).toMatchObject({ playing: false, active: false });
+    expect(await page.evaluate(() => window.__powder.hasTerrain())).toBe(false);
 
+    await page.locator('#flyby-toggle').click();
+    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await page.waitForTimeout(9000);
     expect(await page.evaluate(() => (window as any).__cuts)).toEqual([]);
-    // the flyover layers stayed on: 3D relief was never dropped and re-added in between
-    expect(await page.evaluate(() => (window as any).__terrainOff)).toBe(0);
     expect(await page.evaluate(() => window.__powder.flyby()!.playing)).toBe(true);
   });
 
   test('wandering off a flyover and resuming it glides back without a cut', async ({ page }) => {
     // Aconcagua's ground is 5 km up: resuming used to drop the camera by that height in one frame
-    await page.locator('#search-input').fill('aconcagua');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    await openAndPlay(page, 'aconcagua');
     await page.waitForTimeout(9000); // fly-in done, the loop is running
 
     // Drag the map a little to look around (the gesture pauses the flyover)
@@ -234,10 +302,15 @@ test.describe('Resort flyover', () => {
 
   test('sharing during a flyover copies a link that gives a friend the flyover', async ({ page, context, browserName }) => {
     if (browserName === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-    await page.locator('#search-input').fill('snowbird');
-    await page.locator('#search-input').press('Enter');
-    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
+    // before Play it's an ordinary resort link
+    await openResort(page, 'snowbird');
+    await page.locator('#share-button').click();
+    await expect(page.locator('#toast')).toHaveText('URL copied to clipboard');
+    const plain = await page.evaluate(() => navigator.clipboard.readText()).catch(() => null);
+    if (plain) expect(new URL(plain).searchParams.has('fly')).toBe(false);
 
+    await page.locator('#flyby-toggle').click();
+    await page.waitForFunction(() => window.__powder.flyby()?.playing, undefined, { timeout: 20000 });
     await page.locator('#share-button').click();
     await expect(page.locator('#toast')).toHaveText('Flyover link copied: Snowbird');
 

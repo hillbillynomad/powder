@@ -473,20 +473,26 @@ describe('share links', () => {
     const state = {
       camera: { lat: 39.60512, lng: -106.37549, zoom: 13.456, bearing: 29.6, pitch: 41.2 },
       prefs: { mode: 'topo', labels: false, terrain: true, threeD: true, trails: false },
-      filters: { snow: 'total' },
+      filters: { snow: 'forecast' },
       resort: 'Vail',
     };
     const parsed = parseShareParams(new URL(buildShareUrl(base, state)).search);
     expect(parsed.camera).toEqual({ lat: 39.6051, lng: -106.3755, zoom: 13.46, bearing: 30, pitch: 41 });
     expect(parsed.prefs).toEqual({ mode: 'topo', labels: false, terrain: true, threeD: true, trails: false });
-    expect(parsed.filters).toEqual({ snow: 'total' });
+    expect(parsed.filters).toEqual({ snow: 'forecast' });
     expect(parsed.resort).toBe('Vail');
   });
 
   it('omits default filters, zero bearing/pitch and the camera when the map is unavailable', () => {
-    const url = buildShareUrl(base, { camera: null, prefs, filters: { snow: 'forecast' }, resort: null });
+    // past 7 + next 7 days is the default view
+    const url = buildShareUrl(base, { camera: null, prefs, filters: { snow: 'total' }, resort: null });
     const q = new URL(url).searchParams;
     expect([...q.keys()].sort()).toEqual(['3d', 'base', 'labels', 'terrain', 'trails']);
+    // every other view is written out, so a link opens in the view it was shared from
+    for (const snow of ['forecast', 'historical']) {
+      const other = new URL(buildShareUrl(base, { camera: null, prefs, filters: { snow }, resort: null }));
+      expect(other.searchParams.get('snow')).toBe(snow);
+    }
   });
 
   it('encodes resort names with spaces and special characters safely', () => {

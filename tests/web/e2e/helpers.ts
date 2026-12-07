@@ -17,7 +17,8 @@ declare global {
       weather(): { active: string; frame: number; followNow: boolean; frames: number; playing: boolean } | null;
       weatherReady(): Promise<boolean>;
       setWeatherFrame(index: number): void;
-      flyby(): { hasTour: boolean; playing: boolean; resort: string | null } | null;
+      // active: the flyover has been played (layers forced); before that the tour waits on the bar
+      flyby(): { hasTour: boolean; playing: boolean; resort: string | null; active: boolean } | null;
     };
   }
 }

@@ -468,8 +468,26 @@ body {
 .flyby-snow { opacity: 0.55; }
 .flyby-snow.active { opacity: 1; border-color: rgba(255, 255, 255, 0.6); }
 .flyby-snow[hidden] { display: none; }
-.flyby-exit { font-size: 0.85rem; color: var(--color-text-muted); }
-.flyby-exit:hover { color: var(--color-text); }
+/* ✕ closes the resort: big and obvious on every screen, phones above all */
+.flyby-exit {
+    width: 44px;
+    height: 44px;
+    background: #f1f5f9;
+    color: #0f172a;
+    border-color: #fff;
+    font-size: 1.4rem;
+    font-weight: 700;
+    line-height: 1;
+}
+.flyby-exit:hover, .flyby-exit:focus-visible { background: #fff; color: #000; }
+
+/* Ready to fly (before the first Play): ▶, the tour's length and ✕, only as wide as they are */
+.flyby-bar.ready { right: auto; }
+.flyby-bar.ready #flyby-restart,
+.flyby-bar.ready .flyby-slider,
+.flyby-bar.ready #flyby-end { display: none; }
+.flyby-bar.ready .flyby-play { width: 40px; height: 40px; background: var(--color-accent); font-size: 1rem; }
+.flyby-bar.ready .flyby-time { min-width: 0; text-align: left; color: var(--color-text); }
 
 /* Flight HUD: altitude, temperature and fresh snow, top-left of the map during a flyover */
 .flyby-hud {
@@ -1064,8 +1082,8 @@ body {
 .detail-insights .insight { display: block; }
 .detail-insights .agree-chip { margin-left: 0; }
 
-/* Mountain webcams (under the forecast table): links that open in a new tab */
-.detail-cams { margin-top: 20px; }
+/* Mountain webcams (right under the name and stats): links that open in a new tab */
+.detail-cams { margin-bottom: 20px; }
 
 .cams-header {
     margin-bottom: 6px;

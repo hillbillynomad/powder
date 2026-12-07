@@ -80,6 +80,19 @@ test.describe('Detail Panel with Data', () => {
     await expect(table).toBeVisible();
   });
 
+  test('name and stats come first, then the mountain cams, then the snowfall', async ({ page }) => {
+    await page.locator('#search-input').fill('snowbird');
+    await page.locator('#search-input').press('Enter');
+    await page.waitForSelector('.forecast-table', { timeout: 5000 });
+    const order = await page.evaluate(() => [...document.querySelectorAll('#details-content .detail-header, #details-content .detail-cams, #details-content .detail-total, #details-content .forecast-table')]
+      .map(e => e.className));
+    expect(order).toEqual(['detail-header', 'detail-cams', 'detail-total', 'forecast-table']);
+    await expect(page.locator('.detail-meta')).toContainText('lifts');
+    await expect(page.locator('.detail-meta')).toContainText('vert');
+    await expect(page.locator('.detail-cams a').first()).toHaveAttribute('href', /^https:\/\/www\.snowbird\.com\//);
+    await expect(page.locator('.detail-cams a').first()).toHaveAttribute('target', '_blank');
+  });
+
   test('forecast table has a snow Type column and model agreement dots', async ({ page }) => {
     await clickFirstMarker(page);
     await page.waitForSelector('.forecast-table', { timeout: 5000 });

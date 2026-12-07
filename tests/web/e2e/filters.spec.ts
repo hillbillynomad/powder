@@ -26,6 +26,14 @@ test.describe('Filter Controls', () => {
     // Should have 3 options: forecast, historical, total
     await expect(options).toHaveCount(3);
   });
+
+  test('defaults to recent + on the way, the past 7 and next 7 days', async ({ page }) => {
+    const snowFilter = page.locator('#snow-filter');
+    await expect(snowFilter).toHaveValue('total');
+    await expect(snowFilter.locator('option:checked')).toHaveText('Recent + On the Way (past 7 + next 7 days)');
+    await expect(snowFilter.locator('option[value="forecast"]')).toHaveText('Powder on the Way (next 7 days)');
+    await expect(snowFilter.locator('option[value="historical"]')).toHaveText('Recent Powder (past 7 days)');
+  });
 });
 
 test.describe('Filter Functionality with Data', () => {

@@ -221,6 +221,44 @@ describe('upcomingDays and totalInches', () => {
   });
 });
 
+describe('pastDays, recentDays and recentInches', () => {
+  // 14 archived days, today 2026-12-10 at the resort; the export (a day behind) also filed
+  // yesterday under the forecasts, with a different figure
+  const history = Array.from({ length: 14 }, (_, i) => ({
+    date: S.addDays('2026-12-09', -i - 1), snowfall_inches: i + 1, conditions: { quality: 'powder' },
+  })); // 12-08: 1", 12-07: 2" ... 11-25: 14"
+  const resort = {
+    historical_snowfall: history,
+    daily_forecasts: [
+      { date: '2026-12-09', avg_inches: 0.5 }, // yesterday, only in the forecast list
+      { date: '2026-12-08', avg_inches: 99 }, // also archived: the archive wins
+      { date: '2026-12-10', avg_inches: 7 }, // today belongs to the forecast
+      { date: '2026-12-11', avg_inches: 8 },
+    ],
+  };
+
+  it('lists every day before today once, newest first, the archive before the forecast', () => {
+    const past = S.pastDays(resort, '2026-12-10');
+    expect(past.map(d => d.date)).toEqual(Array.from({ length: 15 }, (_, i) => S.addDays('2026-12-09', -i)));
+    expect(past[0]).toEqual({ date: '2026-12-09', inches: 0.5, conditions: undefined });
+    expect(past[1]).toMatchObject({ date: '2026-12-08', inches: 1, conditions: { quality: 'powder' } });
+  });
+
+  it('counts the 7 days before today, not today', () => {
+    const recent = S.recentDays(resort, '2026-12-10');
+    expect(recent.map(d => d.date)).toEqual(['2026-12-09', '2026-12-08', '2026-12-07', '2026-12-06',
+      '2026-12-05', '2026-12-04', '2026-12-03']);
+    expect(S.recentInches(resort, '2026-12-10')).toBe(21.5); // 0.5 + 1 + 2 + ... + 6
+    expect(S.recentInches(resort, '2026-12-10', 2)).toBe(1.5);
+  });
+
+  it('copes with a resort that has no data', () => {
+    expect(S.pastDays({}, '2026-12-10')).toEqual([]);
+    expect(S.pastDays(null, '2026-12-10')).toEqual([]);
+    expect(S.recentInches({ historical_snowfall: [] }, '2026-12-10')).toBe(0);
+  });
+});
+
 describe('globe flake size and opacity', () => {
   it('grows with the square root of the snowfall and stops at the cap', () => {
     expect(S.flakeSize(0)).toBe(8);

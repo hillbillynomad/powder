@@ -76,16 +76,19 @@ describe('detail panel', () => {
       <select id="snow-filter"><option value="forecast">f</option></select>`;
   });
 
-  it('shows the cam links after the forecast table', () => {
-    const resort = { name: 'Northstar', country: 'US', region: 'CA', total_snowfall_inches: 0,
+  it('shows the cam links right under the name and stats, before the snowfall', () => {
+    const resort = { name: 'Northstar', country: 'US', region: 'CA', total_snowfall_inches: 0, lift_count: 20,
+      pass_type: 'EPIC', elevation_base_ft: 6330, elevation_peak_ft: 8610, vertical_drop_ft: 2280,
       daily_forecasts: [], historical_snowfall: [], webcams: northstarCams };
     setResortData([resort]);
     showDetail(resort);
     const content = document.getElementById('detail-content');
-    const table = content.querySelector('.forecast-table');
-    const cams = content.querySelector('.detail-cams');
-    expect(cams).not.toBeNull();
-    expect(table.compareDocumentPosition(cams) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const parts = [...content.children].map(el => el.className || el.tagName.toLowerCase());
+    expect(parts.slice(0, 3)).toEqual(['detail-header', 'detail-cams', 'detail-total']);
+    expect(parts.indexOf('forecast-table')).toBeGreaterThan(2);
+    // the stats line: where, lifts, pass, then the elevations and vert
+    const meta = [...content.querySelectorAll('.detail-meta span')].map(s => s.textContent);
+    expect(meta).toEqual(['CA, United States', '20 lifts', 'EPIC', "6,330'-8,610' (2,280' vert)"]);
   });
 
   it('has no cams section for a resort without links', () => {

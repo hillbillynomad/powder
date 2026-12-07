@@ -172,6 +172,30 @@
         return Math.round((days || []).reduce((t, d) => t + (d.avg_inches || 0), 0) * 10) / 10;
     }
 
+    // Every day before the resort's own today, newest first, as {date, inches, conditions}. The
+    // export files yesterday under the forecast for resorts ahead of its clock, so take each date
+    // once from either list, the archive first.
+    function pastDays(resort, todayIso) {
+        const byDate = new Map();
+        for (const d of (resort && resort.historical_snowfall) || []) {
+            if (d.date < todayIso && !byDate.has(d.date)) byDate.set(d.date, { date: d.date, inches: d.snowfall_inches || 0, conditions: d.conditions });
+        }
+        for (const d of (resort && resort.daily_forecasts) || []) {
+            if (d.date < todayIso && !byDate.has(d.date)) byDate.set(d.date, { date: d.date, inches: d.avg_inches || 0, conditions: d.conditions });
+        }
+        return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
+    }
+
+    // The last n days before today (today itself belongs to the forecast)
+    function recentDays(resort, todayIso, n = NEAR_DAYS) {
+        const from = addDays(todayIso, -n);
+        return pastDays(resort, todayIso).filter(d => d.date >= from);
+    }
+
+    function recentInches(resort, todayIso, n = NEAR_DAYS) {
+        return Math.round(recentDays(resort, todayIso, n).reduce((t, d) => t + d.inches, 0) * 10) / 10;
+    }
+
     // Globe marker: flake width in px grows with the square root of the snowfall, hard-capped
     // so a huge storm can't bury its neighbours
     function flakeSize(inches) {
@@ -208,6 +232,7 @@
 
     const api = {
         flakeSize, flakeOpacity, tiltScale, onFlake, pickFlake, NEAR_DAYS, upcomingDays, totalInches,
+        pastDays, recentDays, recentInches,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
         freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,
