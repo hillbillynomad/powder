@@ -688,7 +688,7 @@ function installScrollGuard() {
 function applyLayerPrefs({ save = true } = {}) {
     if (!map || !mapReady) return;
     for (const layer of map.getStyle().layers) {
-        if (RESORT_BUBBLE_LAYERS.includes(layer.id) || layer.id.startsWith('wx-') || layer.id.startsWith('fresh-')) continue; // managed elsewhere
+        if (RESORT_BUBBLE_LAYERS.includes(layer.id) || layer.id.startsWith('wx-')) continue; // managed elsewhere
         const want = isLayerVisible(layer.id, layerPrefs) ? 'visible' : 'none';
         if (map.getLayoutProperty(layer.id, 'visibility') !== want) {
             map.setLayoutProperty(layer.id, 'visibility', want);
@@ -1776,11 +1776,11 @@ function clearTourMarkers() {
 
 // A resort with a tour gets the flyover bar, ready to play. Nothing moves and the map keeps the
 // user's own layers until Play: only then (enterFlyover) do satellite, 3D relief, lift names,
-// the tour's landmarks and the fresh snow come on and the resort bubbles go.
+// the tour's landmarks and the flight HUD come on and the resort bubbles go.
 let flyoverActive = false; // flying, or paused part-way: the flyover's own layers are on
 let readyTour = null; // the open resort's tour, loaded and waiting on the bar
 
-// Drop the tour on the bar, stopping any flight and its paint. The user's layers come back once
+// Drop the tour on the bar, stopping any flight and its HUD. The user's layers come back once
 // the camera has arrived somewhere (restoreLayersAfterMove), not mid-air, where switching 3D
 // relief off under a high camera re-heights the view.
 function leaveFlyover() {
@@ -1788,7 +1788,7 @@ function leaveFlyover() {
     flyoverActive = false;
     readyTour = null;
     clearTourMarkers();
-    clearFreshSnow();
+    stopFlybyHud();
 }
 
 async function prepareTour(resort) {
@@ -1812,7 +1812,7 @@ function enterFlyover() {
     syncMenuInputs();
     setResortBubblesVisible(false);
     setTourMarkers(readyTour.markers);
-    showFreshSnow(resort);
+    startFlybyHud(resort);
     syncFlybyButton(flyby.getState());
 }
 
@@ -1823,77 +1823,26 @@ function startFlyover() {
     flyby.play();
 }
 
-// ---- Fresh snow + flight HUD during a flyover ----------------------------------------
-// The last 72 h of new snow is painted white on the terrain above the lowest snow line it
-// reached (a color-relief layer on its own DEM source), so summer satellite imagery shows
-// where the fresh snow is. Ids start with `fresh-` so applyLayerPrefs leaves them alone.
+// ---- Flight HUD during a flyover ---------------------------------------------------
+// Altitude, temperature at the camera, the last 72 h of new snow and its snow line. (The new
+// snow used to be painted white on the terrain too; that tinted the whole view, so it went.)
 
-const FRESH_SNOW_LAYER = 'fresh-snow';
-const FRESH_SNOW_SOURCE = 'fresh-snow-dem';
-const FRESH_SNOW_KEY = 'powder.freshSnow';
 const HUD_INTERVAL_MS = 250;
-let freshSnowOn = loadFreshSnowPref();
 let tourResort = null;
 let tourCover = null;
 let hudUpdatedAt = 0;
 
-function loadFreshSnowPref() {
-    try { return localStorage.getItem(FRESH_SNOW_KEY) !== 'off'; } catch (e) { return true; }
-}
-
-function showFreshSnow(resort) {
-    clearFreshSnow();
+function startFlybyHud(resort) {
     tourResort = resort;
     tourCover = Snow ? Snow.freshSnowCover(resort, Snow.todayIsoIn(resort.timezone)) : null;
-    if (tourCover && map && demSource) {
-        try {
-            map.addSource(FRESH_SNOW_SOURCE, {
-                type: 'raster-dem', tiles: [demSource.sharedDemProtocolUrl], encoding: 'terrarium',
-                tileSize: 256, maxzoom: DEM_MAX_ZOOM,
-            });
-            // Under lift names, labels and tour markers
-            const before = map.getStyle().layers.find(l =>
-                /^(trails-|lbl-|tourmarks-|resorts)/.test(l.id));
-            map.addLayer({
-                id: FRESH_SNOW_LAYER, type: 'color-relief', source: FRESH_SNOW_SOURCE,
-                layout: { visibility: freshSnowOn ? 'visible' : 'none' },
-                paint: { 'color-relief-color': Snow.freshSnowColor(tourCover.snowLineFt, tourCover.opacity) },
-            }, before ? before.id : undefined);
-        } catch (e) {
-            console.warn('Fresh snow layer unavailable', e);
-            tourCover = null;
-        }
-    }
-    syncFreshSnowButton();
     hudUpdatedAt = 0;
 }
 
-function clearFreshSnow() {
-    if (map && map.getLayer(FRESH_SNOW_LAYER)) map.removeLayer(FRESH_SNOW_LAYER);
-    if (map && map.getSource(FRESH_SNOW_SOURCE)) map.removeSource(FRESH_SNOW_SOURCE);
+function stopFlybyHud() {
     tourResort = null;
     tourCover = null;
-    syncFreshSnowButton();
     const hud = document.getElementById('flyby-hud');
     if (hud) hud.hidden = true;
-}
-
-function syncFreshSnowButton() {
-    const button = document.getElementById('flyby-snow');
-    if (!button) return;
-    button.hidden = !tourCover;
-    button.setAttribute('aria-pressed', String(freshSnowOn));
-    button.classList.toggle('active', freshSnowOn);
-    button.title = freshSnowOn ? 'Hide fresh snow' : 'Show fresh snow (last 72 h)';
-}
-
-function toggleFreshSnow() {
-    freshSnowOn = !freshSnowOn;
-    try { localStorage.setItem(FRESH_SNOW_KEY, freshSnowOn ? 'on' : 'off'); } catch (e) { /* storage unavailable */ }
-    if (map && map.getLayer(FRESH_SNOW_LAYER)) {
-        map.setLayoutProperty(FRESH_SNOW_LAYER, 'visibility', freshSnowOn ? 'visible' : 'none');
-    }
-    syncFreshSnowButton();
 }
 
 function formatFeet(ft) {
@@ -1954,7 +1903,7 @@ function endTour({ deferLayers = false } = {}) {
     flyoverActive = false;
     readyTour = null;
     clearTourMarkers();
-    clearFreshSnow();
+    stopFlybyHud();
     clearTimeout(layerRestoreTimer);
     layerRestoreTimer = 0;
     if (deferLayers && tourPrefsBackup) {
@@ -1986,8 +1935,8 @@ function restoreUserLayers() {
     }
 }
 
-// Before the first Play the bar is "ready": just ▶, the tour's length and ✕. The timeline,
-// jumps and fresh-snow switch come with the flyover itself.
+// Before the first Play the bar is "ready": just ▶, the tour's length and ✕. The timeline and
+// jumps come with the flyover itself.
 function syncFlybyButton(state) {
     const bar = document.getElementById('flyby-bar');
     if (!bar) return;
@@ -2046,7 +1995,6 @@ function wireFlybyBar() {
     };
     slider.addEventListener('input', () => seek(Number(slider.value) / 10));
     document.getElementById('flyby-restart').addEventListener('click', () => seek(0));
-    document.getElementById('flyby-snow').addEventListener('click', toggleFreshSnow);
     document.getElementById('flyby-exit').addEventListener('click', exitFlyover);
     document.getElementById('flyby-end').addEventListener('click', () => { if (flyby) seek(flyby.getDuration() - 6); });
 }

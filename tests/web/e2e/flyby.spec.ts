@@ -74,7 +74,7 @@ test.describe('Resort flyover', () => {
     await expect(bar).toHaveClass(/ready/);
     await expect(page.locator('#flyby-toggle')).toHaveAttribute('aria-label', 'Fly over');
     await expect(page.locator('#flyby-time')).toHaveText(/^Flyover · \d+:\d\d$/);
-    for (const id of ['#flyby-restart', '#flyby-slider', '#flyby-end', '#flyby-snow']) await expect(page.locator(id)).toBeHidden();
+    for (const id of ['#flyby-restart', '#flyby-slider', '#flyby-end']) await expect(page.locator(id)).toBeHidden();
 
     // the camera goes to the resort like any search pick, then stays: no tour, no 3D, no paint
     await page.waitForFunction(() => !window.__map.isMoving(), undefined, { timeout: 20000 });
@@ -88,7 +88,6 @@ test.describe('Resort flyover', () => {
     expect(after.state).toMatchObject({ hasTour: true, playing: false, active: false, resort: 'Snowbird' });
     expect(await page.evaluate(() => window.__powder.hasTerrain())).toBe(false);
     expect(await page.evaluate(() => window.__powder.layerVisibility('resorts'))).not.toBe('none'); // unset = shown
-    expect(await page.evaluate(() => !!window.__map.getLayer('fresh-snow'))).toBe(false);
     await expect(page.locator('#flyby-hud')).toBeHidden();
   });
 
@@ -185,17 +184,17 @@ test.describe('Resort flyover', () => {
     await expect(page.locator('#flyby-toggle')).toHaveAttribute('aria-label', 'Fly over');
   });
 
-  test('a flyover shows the flight HUD and cleans up its fresh-snow layer on close', async ({ page }) => {
+  test('a flyover shows the flight HUD, paints nothing white, and hides the HUD on close', async ({ page }) => {
     await openAndPlay(page, 'snowbird');
     await expect(page.locator('#flyby-hud')).toBeVisible();
     await expect(page.locator('#flyby-hud')).toContainText('Altitude');
-    // the tint only appears after fresh snow; its button and layer come and go together
-    const hasLayer = await page.evaluate(() => !!window.__map.getLayer('fresh-snow'));
-    await expect(page.locator('#flyby-snow')).toBeVisible({ visible: hasLayer });
+    // no white fresh-snow tint over the terrain (it washed out the whole view)
+    await page.waitForFunction(() => window.__powder.hasTerrain(), undefined, { timeout: 20000 });
+    expect(await page.evaluate(() => window.__map.getStyle().layers.filter((l: any) => l.type === 'color-relief').map((l: any) => l.id))).toEqual([]);
+    await expect(page.locator('#flyby-snow')).toHaveCount(0);
 
     await page.locator('#detail-back').click();
     await expect(page.locator('#flyby-hud')).toBeHidden();
-    expect(await page.evaluate(() => !!window.__map.getLayer('fresh-snow') || !!window.__map.getSource('fresh-snow-dem'))).toBe(false);
   });
 
   test('the close button ends the flyover and returns to In view from where the camera is', async ({ page }) => {

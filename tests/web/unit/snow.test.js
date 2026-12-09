@@ -1,6 +1,6 @@
 /**
  * Unit tests for powder/web/js/snow.js (the real file): model agreement, snow-quality labels
- * and the fresh-snow cover shown on flyovers.
+ * and the fresh snow shown in the flyover HUD.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -139,7 +139,6 @@ describe('freshSnowCover', () => {
     const c = S.freshSnowCover(resort, '2026-01-10');
     expect(c.inches72).toBe(8);
     expect(c.snowLineFt).toBe(5400);
-    expect(c.opacity).toBeCloseTo(0.56);
   });
 
   it('counts a past day the export filed under forecasts', () => {
@@ -151,11 +150,6 @@ describe('freshSnowCover', () => {
       ],
     };
     expect(S.freshSnowCover(r, '2026-01-10').inches72).toBe(6);
-  });
-
-  it('caps opacity for big storms', () => {
-    const big = { historical_snowfall: [{ date: '2026-01-09', snowfall_inches: 40, conditions: { snow_line_ft: 0 } }] };
-    expect(S.freshSnowCover(big, '2026-01-10').opacity).toBe(0.7);
   });
 
   it('is null with too little snow or no snow line', () => {
@@ -187,19 +181,6 @@ describe('todayIsoIn', () => {
 
   it('falls back to UTC for a bad zone', () => {
     expect(S.todayIsoIn('Not/AZone', Date.parse('2026-01-10T03:00:00Z'))).toBe('2026-01-10');
-  });
-});
-
-describe('freshSnowColor', () => {
-  it('ramps from clear below the snow line to whiter with height, in metres', () => {
-    const expr = S.freshSnowColor(3280.84, 0.5);
-    expect(expr.slice(0, 3)).toEqual(['interpolate', ['linear'], ['elevation']]);
-    expect(expr[3]).toBeCloseTo(900);
-    expect(expr[4]).toBe('rgba(255, 255, 255, 0)');
-    expect(expr[5]).toBeCloseTo(1100);
-    expect(expr[6]).toBe('rgba(255, 255, 255, 0.15)');
-    expect(expr[9]).toBeCloseTo(2000);
-    expect(expr[10]).toBe('rgba(255, 255, 255, 0.5)');
   });
 });
 

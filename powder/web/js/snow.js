@@ -100,7 +100,7 @@
         return best;
     }
 
-    // ---- Fresh snow on the flyover --------------------------------------------------
+    // ---- Fresh snow for the flyover HUD ----------------------------------------------
 
     function addDays(iso, n) {
         const d = new Date(`${iso}T00:00:00Z`);
@@ -109,7 +109,7 @@
     }
 
     // New snow over the last 72 h (two past days + today) and the lowest elevation it reached.
-    // Returns null when there is too little to show.
+    // Returns null when there is too little to mention.
     function freshSnowCover(resort, todayIso) {
         if (!resort) return null;
         const from = addDays(todayIso, -2);
@@ -128,8 +128,7 @@
             .map(d => d.cond && d.cond.snow_line_ft)
             .filter(v => typeof v === 'number');
         if (inches72 < 1 || lines.length === 0) return null;
-        const opacity = Math.min(0.7, Math.max(0.3, 0.35 + (inches72 - 2) * 0.035));
-        return { inches72: Math.round(inches72 * 10) / 10, snowLineFt: Math.min(...lines), opacity };
+        return { inches72: Math.round(inches72 * 10) / 10, snowLineFt: Math.min(...lines) };
     }
 
     // Temperature moved from one elevation to another (standard lapse rate)
@@ -143,18 +142,6 @@
         } catch (e) {
             return new Date(nowMs).toISOString().slice(0, 10);
         }
-    }
-
-    // MapLibre color-relief ramp (real metres): clear below the snow line, then whiter with
-    // height, as cover deepens up the mountain; a flat white reads as haze on the valleys
-    function freshSnowColor(snowLineFt, opacity) {
-        const lineM = snowLineFt / 3.28084;
-        const white = (a) => `rgba(255, 255, 255, ${+(a * opacity).toFixed(3)})`;
-        return ['interpolate', ['linear'], ['elevation'],
-            lineM - 100, white(0),
-            lineM + 100, white(0.3),
-            lineM + 500, white(0.7),
-            lineM + 1000, white(1)];
     }
 
     // Totals, ranking and flake size use this window only: forecasts further out are little
@@ -235,7 +222,7 @@
         pastDays, recentDays, recentInches,
         MODEL_NAMES, AGREEMENT_TEXT, QUALITY,
         modelSpread, agreementSummary, modelTooltip, qualityLabel, bestDay,
-        freshSnowCover, lapseTempF, todayIsoIn, freshSnowColor, addDays,
+        freshSnowCover, lapseTempF, todayIsoIn, addDays,
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else window.PowderSnow = api;
