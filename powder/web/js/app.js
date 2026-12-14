@@ -2001,8 +2001,12 @@ function wireFlybyBar() {
 
 function toggleFlyby() {
     if (!flyby) return;
-    if (flyby.getState().playing) flyby.pause();
-    else startFlyover();
+    if (flyby.getState().playing) {
+        flyby.pause();
+    } else {
+        setPanelState('collapsed'); // same as the minimize button: give the flight the screen
+        startFlyover();
+    }
 }
 
 // Lowercase and strip accents so "val d'isere" finds "Val d'Isère"

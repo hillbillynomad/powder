@@ -126,6 +126,7 @@ test.describe('Resort flyover', () => {
     const toggle = page.locator('#flyby-toggle');
     await expect(toggle).toBeVisible();
     await expect(toggle).toHaveAttribute('aria-label', 'Pause flyover');
+    await expect(page.locator('#side-panel')).toHaveAttribute('data-snap', 'collapsed');
     await expect(page.locator('#flyby-bar')).not.toHaveClass(/ready/);
     expect(await page.evaluate(() => window.__powder.layerVisibility('resorts'))).toBe('none');
     expect(await page.evaluate(() => window.__powder.layerVisibility('base-sat'))).toBe('visible');
@@ -144,6 +145,7 @@ test.describe('Resort flyover', () => {
     await expect(toggle).toHaveAttribute('aria-label', 'Pause flyover');
 
     // Leaving the resort stops the tour, hides the button and restores the 2D map
+    await page.locator('#panel-reopen').click();
     await page.locator('#detail-back').click();
     await expect(toggle).toBeHidden();
     expect(await page.evaluate(() => window.__powder.flyby()!.hasTour)).toBe(false);
@@ -193,6 +195,7 @@ test.describe('Resort flyover', () => {
     expect(await page.evaluate(() => window.__map.getStyle().layers.filter((l: any) => l.type === 'color-relief').map((l: any) => l.id))).toEqual([]);
     await expect(page.locator('#flyby-snow')).toHaveCount(0);
 
+    await page.locator('#panel-reopen').click();
     await page.locator('#detail-back').click();
     await expect(page.locator('#flyby-hud')).toBeHidden();
   });
